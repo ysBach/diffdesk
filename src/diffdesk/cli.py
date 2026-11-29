@@ -248,6 +248,15 @@ def main(argv: list[str] | None = None) -> int:
         "tools", nargs="+", choices=list(SETUP_TOOLS), metavar="TOOL", help=", ".join(SETUP_TOOLS)
     )
     setup.add_argument(
+        "--command",
+        dest="server_command",
+        metavar="COMMAND",
+        help=(
+            "server command to write: diffdesk, uvx or an absolute path (default: diffdesk "
+            "if it is on PATH outside this environment, else uvx)"
+        ),
+    )
+    setup.add_argument(
         "--dry-run", action="store_true", help="print what would change and write nothing"
     )
     args = parser.parse_args(argv)
@@ -264,7 +273,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "setup":
             project = Path(args.project) if args.project else project_folder(Path.cwd())
-            return run_setup(args.tools, project, dry_run=args.dry_run)
+            return run_setup(
+                args.tools, project, command=args.server_command, dry_run=args.dry_run
+            )
         root = resolve_root(args.root, Path.cwd(), create=args.command == "init")
         if args.command == "serve":
             return cmd_serve(root, args.host, args.port, args.open)

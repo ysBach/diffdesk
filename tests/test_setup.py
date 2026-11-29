@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import codecs
 import json
+import os
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -13,10 +16,12 @@ from conftest import git
 from diffdesk import setup_tools
 from diffdesk.agent import skill_path
 from diffdesk.cli import main
+from diffdesk.gitio import InvalidInput
 
 PLAIN = {"command": "diffdesk", "args": ["mcp"]}
 STDIO = {"type": "stdio", **PLAIN}
-OPENCODE = {"type": "local", "command": ["diffdesk", "mcp"], "enabled": True}
+VSCODE = {**STDIO, "tools": ["*"]}
+OPENCODE = {"type": "local", "command": ["diffdesk", "mcp"]}
 # Tool: (configuration file, its content after setup in an empty project, skills folder).
 EXPECTED: dict[str, tuple[str, dict[str, Any], str]] = {
     "claude-code": (".mcp.json", {"mcpServers": {"diffdesk": PLAIN}}, ".claude/skills"),
@@ -28,7 +33,7 @@ EXPECTED: dict[str, tuple[str, dict[str, Any], str]] = {
         {"$schema": "https://opencode.ai/config.json", "mcp": {"servers": {"diffdesk": OPENCODE}}},
         ".agents/skills",
     ),
-    "vscode": (".vscode/mcp.json", {"servers": {"diffdesk": STDIO}}, ".github/skills"),
+    "vscode": (".mcp.json", {"mcpServers": {"diffdesk": VSCODE}}, ".github/skills"),
     "devin": (".devin/mcp_config.json", {"mcpServers": {"diffdesk": PLAIN}}, ".agents/skills"),
     "grok": (".grok/config.toml", {"mcp_servers": {"diffdesk": PLAIN}}, ".agents/skills"),
 }
@@ -36,13 +41,12 @@ EXPECTED: dict[str, tuple[str, dict[str, Any], str]] = {
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """An empty git project as the current folder, with ``diffdesk`` on PATH."""
+    """An empty git project as the current folder."""
     path = tmp_path / "project"
     path.mkdir()
     git(path, "init", "-q", "-b", "main")
     monkeypatch.chdir(path)
     monkeypatch.delenv("DIFFDESK_ROOT", raising=False)
-    monkeypatch.setattr(setup_tools.shutil, "which", lambda name: f"/bin/{name}")
     return path
 
 
@@ -63,7 +67,12 @@ def snapshot(folder: Path) -> dict[str, bytes]:
 def setup(
     *args: str, capsys: pytest.CaptureFixture[str], code: int = 0, project: Path | None = None
 ) -> list[str]:
-    """Run setup; check that the first line names the project folder; return the other lines."""
+    """Run setup; check that the first line names the project folder; return the other lines.
+
+    The server command is ``diffdesk`` unless `args` choose another one.
+    """
+    if "--command" not in args:
+        args = (*args, "--command", "diffdesk")
     assert main(["setup", *args]) == code
     first, *rest = capsys.readouterr().out.splitlines()
     assert first.startswith("project: ")
@@ -94,15 +103,66 @@ def test_setup_each_tool(project: Path, capsys: pytest.CaptureFixture[str], tool
     ]
 
 
-def test_setup_without_diffdesk_command_uses_uvx(
-    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(setup_tools.shutil, "which", lambda name: None)
-    setup("claude-code", "opencode", capsys=capsys)
+def test_setup_command_option(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    setup("claude-code", "opencode", "--command", "uvx", capsys=capsys)
     uvx = {"command": "uvx", "args": ["diffdesk", "mcp"]}
     assert parse(project / ".mcp.json") == {"mcpServers": {"diffdesk": uvx}}
     opencode = parse(project / "opencode.json")["mcp"]["servers"]["diffdesk"]
-    assert opencode["command"] == ["uvx", "diffdesk", "mcp"]
+    assert opencode == {"type": "local", "command": ["uvx", "diffdesk", "mcp"]}
+
+    exe = str(project.parent / "bin" / "diffdesk")
+    setup("devin", "--command", exe, capsys=capsys)
+    assert parse(project / ".devin" / "mcp_config.json")["mcpServers"]["diffdesk"] == {
+        "command": exe,
+        "args": ["mcp"],
+    }
+    before = snapshot(project)
+    assert main(["setup", "grok", "--command", "bin/diffdesk"]) == 1
+    assert "must be diffdesk, uvx or an absolute path" in capsys.readouterr().err
+    assert snapshot(project) == before
+
+
+def fake_command(folder: Path) -> Path:
+    """Create an executable ``diffdesk`` file in `folder` that `shutil.which` finds."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / ("diffdesk.exe" if sys.platform == "win32" else "diffdesk")
+    path.write_bytes(b"")
+    path.chmod(0o755)
+    return path
+
+
+def test_command_choice_ignores_the_running_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own = Path(sys.executable).parent
+    other = tmp_path / "local-bin"
+    monkeypatch.setenv("PATH", str(own))
+    assert setup_tools.mcp_command() == ("uvx", ["diffdesk", "mcp"])
+    fake_command(other)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(own), str(other)]))
+    assert setup_tools.mcp_command() == ("diffdesk", ["mcp"])
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert setup_tools.mcp_command() == ("uvx", ["diffdesk", "mcp"])
+    assert setup_tools.mcp_command("uvx") == ("uvx", ["diffdesk", "mcp"])
+    with pytest.raises(InvalidInput):
+        setup_tools.mcp_command("relative/diffdesk")
+
+
+def test_command_choice_counts_a_link_to_the_running_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = fake_command(tmp_path / "env-bin")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "env-bin" / "python"))
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    try:
+        (shims / target.name).symlink_to(target)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    monkeypatch.setenv("PATH", str(tmp_path / "env-bin"))
+    assert setup_tools.mcp_command()[0] == "uvx"
+    monkeypatch.setenv("PATH", str(shims))
+    assert setup_tools.mcp_command()[0] == "diffdesk"
 
 
 def test_setup_merges_existing_files(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -134,6 +194,25 @@ def test_setup_merges_existing_files(project: Path, capsys: pytest.CaptureFixtur
     assert list(servers) == ["other", "diffdesk"] and "$schema" not in parse(opencode)
 
 
+def test_setup_keeps_a_byte_order_mark(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    mcp_json = project / ".mcp.json"
+    mcp_json.write_bytes(codecs.BOM_UTF8 + b'{"mcpServers": {}}\n')
+    assert "updated .mcp.json" in setup("claude-code", capsys=capsys)
+    raw = mcp_json.read_bytes()
+    assert raw.startswith(codecs.BOM_UTF8) and raw.count(codecs.BOM_UTF8) == 1
+    assert json.loads(raw.decode("utf-8-sig")) == {"mcpServers": {"diffdesk": PLAIN}}
+
+
+def test_setup_tools_that_share_a_file(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = setup("vscode", "claude-code", capsys=capsys)
+    assert out[:3] == [
+        "created .mcp.json",
+        "created .github/skills/diffdesk/SKILL.md",
+        "left alone .mcp.json (it already has a diffdesk entry)",
+    ]
+    assert parse(project / ".mcp.json") == {"mcpServers": {"diffdesk": VSCODE}}
+
+
 def test_setup_leaves_existing_entries(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
     own = {"command": "/opt/diffdesk", "args": ["mcp", "--root", "x"]}
     (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"diffdesk": own}}))
@@ -155,38 +234,91 @@ def test_setup_leaves_existing_entries(project: Path, capsys: pytest.CaptureFixt
 
 
 @pytest.mark.parametrize(
-    ("tool", "config", "text", "snippet"),
+    ("tool", "config", "data", "snippet"),
     [
-        ("vscode", ".vscode/mcp.json", '{\n  // comment\n  "servers": {}\n}\n', '  "servers": {'),
-        ("gemini", ".gemini/settings.json", '{"mcpServers": []}', '  "mcpServers": {'),
-        ("cursor", ".cursor/mcp.json", "[1]", '    "diffdesk": {'),
-        ("codex", ".codex/config.toml", "model = = 1\n", "[mcp_servers.diffdesk]"),
+        (
+            "claude-code",
+            ".mcp.json",
+            b'{\n  // comment\n  "mcpServers": {}\n}\n',
+            '  "mcpServers": {',
+        ),
+        ("vscode", ".mcp.json", b'{"note": "\\ud800", "mcpServers": {}}', '      "tools": ['),
+        ("gemini", ".gemini/settings.json", b'{"mcpServers": []}', '  "mcpServers": {'),
+        ("gemini", ".gemini/settings.json", b"\xff\xfe{}", '    "diffdesk": {'),
+        ("cursor", ".cursor/mcp.json", b"[1]", '    "diffdesk": {'),
+        ("codex", ".codex/config.toml", b"model = = 1\n", "[mcp_servers.diffdesk]"),
         (
             "grok",
             ".grok/config.toml",
-            'mcp_servers = { other = { command = "o" } }\n',
+            b'mcp_servers = { o = { command = "o" } }\n',
             'args = ["mcp"]',
         ),
     ],
 )
-def test_setup_does_not_write_files_it_cannot_parse(
+def test_setup_writes_nothing_if_a_file_cannot_be_merged(
     project: Path,
     capsys: pytest.CaptureFixture[str],
     tool: str,
     config: str,
-    text: str,
+    data: bytes,
     snippet: str,
 ) -> None:
     path = project / config
-    path.parent.mkdir()
-    path.write_bytes(text.encode())
-    out = setup(tool, "claude-code", capsys=capsys, code=1)
-    assert path.read_bytes() == text.encode()
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(data)
+    before = snapshot(project)
+    out = setup("devin", tool, "opencode", capsys=capsys, code=1)
+    assert snapshot(project) == before and not (project / "review").exists()
     [line] = [line for line in out if line.startswith(f"not changed {config}: ")]
     assert line.endswith("Add this by hand:")
     assert f"    {snippet}" in out
-    assert "created .mcp.json" in out
-    assert out[-1] == "Then tell your agent: use diffdesk"
+    assert "would create .devin/mcp_config.json" in out
+    assert out[-1] == "Nothing was written. Fix the problems above, then run setup again."
+
+
+def make_link(link: Path, target: Path) -> None:
+    """Create a symbolic link, or skip the test where the OS does not allow it."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("symbolic links are not available")
+
+
+@pytest.mark.parametrize(
+    ("link", "tool", "problem"),
+    [
+        (".mcp.json", "claude-code", "not changed .mcp.json: .mcp.json is a symbolic link"),
+        (".codex", "codex", "not changed .codex/config.toml: .codex is a symbolic link"),
+        (
+            ".agents",
+            "devin",
+            "not changed .agents/skills/diffdesk/SKILL.md: .agents is a symbolic",
+        ),
+        ("review", "devin", "not created review: review is a symbolic link"),
+    ],
+)
+def test_setup_does_not_write_through_links(
+    project: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    link: str,
+    tool: str,
+    problem: str,
+) -> None:
+    outside = tmp_path / "outside"
+    target = outside / "file.json" if link.endswith(".json") else outside / "folder"
+    if link.endswith(".json"):
+        target.parent.mkdir(parents=True)
+        target.write_text('{"mcpServers": {}}', encoding="utf-8")
+    else:
+        target.mkdir(parents=True)
+    make_link(project / link, target)
+    before = snapshot(outside)
+    out = setup(tool, capsys=capsys, code=1)
+    assert any(line.startswith(problem) for line in out), out
+    assert snapshot(outside) == before
+    assert not (project / ".devin").exists() and not (project / ".claude").exists()
 
 
 def test_setup_dry_run_writes_nothing(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -214,15 +346,18 @@ def test_setup_writes_a_shared_skill_once(
     assert [line.split(":")[0] for line in out[-4:-1]] == ["codex", "gemini", "cursor"]
 
 
-@pytest.mark.parametrize("found", ["diffdesk.toml", "review/diffdesk.toml"])
+@pytest.mark.parametrize(
+    ("found", "shown"),
+    [("diffdesk.toml", "the project folder"), ("review/diffdesk.toml", "review")],
+)
 def test_setup_keeps_a_root_that_exists(
-    project: Path, capsys: pytest.CaptureFixture[str], found: str
+    project: Path, capsys: pytest.CaptureFixture[str], found: str, shown: str
 ) -> None:
     (project / found).parent.mkdir(exist_ok=True)
     (project / found).write_text("", encoding="utf-8")
     out = setup("devin", capsys=capsys)
     root = (project / found).parent
-    assert f"left alone {root.relative_to(project).as_posix()} (review root)" in out
+    assert f"left alone {shown} (review root)" in out
     assert not (root / "subjects").exists()
 
 
@@ -285,5 +420,33 @@ def test_setup_creates_no_root_outside_the_project(
     outside = tmp_path / "outside"
     monkeypatch.setenv("DIFFDESK_ROOT", str(outside))
     out = setup("devin", capsys=capsys)
-    assert f"not created {outside.resolve()} (review root outside the project folder)" in out
+    assert f"not created {outside} (review root outside the project folder)" in out
     assert not outside.exists() and not (project / "review").exists()
+
+
+def test_setup_refuses_the_home_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert main(["setup", "devin", "--command", "uvx", "--project", str(home)]) == 1
+    assert "home folder or a filesystem root" in capsys.readouterr().err
+    assert list(home.iterdir()) == []
+
+
+def test_setup_adds_a_config_file_to_a_legacy_root(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = project / "subjects" / "pkg" / "OLD-1.json"
+    old.parent.mkdir(parents=True)
+    old.write_text('{"id": "OLD-1", "title": "old"}', encoding="utf-8")
+    dry = setup("devin", "--dry-run", capsys=capsys)
+    assert (
+        "would add diffdesk.toml to the project folder (review root without diffdesk.toml)" in dry
+    )
+    out = setup("devin", capsys=capsys)
+    assert "created diffdesk.toml" in out
+    assert (project / "diffdesk.toml").is_file() and not (project / "review").exists()
+    assert sorted(p.name for p in (project / "subjects").iterdir()) == ["pkg"]
