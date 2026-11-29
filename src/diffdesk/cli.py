@@ -1,4 +1,4 @@
-"""Command line: serve, init, validate, add, reviews, guide and mcp."""
+"""Command line: serve, init, validate, add, reviews, guide, mcp and setup."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from .gitio import GitError, InvalidInput
 from .index import STATUSES
 from .mcp import serve_stdio
 from .server import DiffdeskServer
+from .setup_tools import SETUP_TOOLS, run_setup
 
 log = logging.getLogger(__name__)
 
@@ -226,6 +227,15 @@ def main(argv: list[str] | None = None) -> int:
             "found from the project_dir argument of each call)"
         ),
     )
+    setup = sub.add_parser(
+        "setup", help="connect AI tools to diffdesk in the current project folder"
+    )
+    setup.add_argument(
+        "tools", nargs="+", choices=list(SETUP_TOOLS), metavar="TOOL", help=", ".join(SETUP_TOOLS)
+    )
+    setup.add_argument(
+        "--dry-run", action="store_true", help="print what would change and write nothing"
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -238,6 +248,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "mcp":
         return serve_stdio(args.root)
     try:
+        if args.command == "setup":
+            return run_setup(args.tools, Path.cwd(), dry_run=args.dry_run)
         root = resolve_root(args.root, Path.cwd(), create=args.command == "init")
         if args.command == "serve":
             return cmd_serve(root, args.host, args.port, args.open)
