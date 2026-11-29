@@ -37,16 +37,17 @@ diffdesk needs Python 3.11 or newer. It has no runtime dependencies.
    ```
 
 2. You review the subjects in the browser. Accept, reject or ask for a change.
-   You can also write a comment or edit the new version of a file.
+   You can also write a comment, comment on single lines, or edit the new version
+   of a file.
 
    ```bash
    diffdesk serve review --open  # opens http://127.0.0.1:8765/
    ```
 
-3. The agent reads your verdicts, comments and edits back.
+3. The agent reads your verdicts, comments, line comments and edits back.
 
    ```bash
-   diffdesk reviews review       # verdicts and edits as JSON
+   diffdesk reviews review       # verdicts, comments, line comments and edits as JSON
    diffdesk reviews review --status change --status rejected   # only what to fix
    ```
 
@@ -56,20 +57,34 @@ settings, commands and the HTTP API, read
 
 ## Connect an AI tool
 
-Agents that support MCP use the diffdesk MCP server (`diffdesk mcp`). Most
-tools take an entry like this one:
+In your project, run `diffdesk setup` with the names of your AI tools:
 
-```json
-{
-  "mcpServers": {
-    "diffdesk": { "command": "diffdesk", "args": ["mcp"] }
-  }
-}
+```bash
+diffdesk setup claude-code codex   # tools: claude-code, codex, gemini, cursor, opencode, vscode, devin, grok
+diffdesk setup vscode --dry-run    # print the changes, write nothing
 ```
 
-The file name and format differ per tool. For example, Codex CLI and Grok Build
-use TOML. If diffdesk is not installed, use
-`"command": "uvx", "args": ["diffdesk", "mcp"]`.
+For each tool, setup adds diffdesk to the project MCP config file of the tool
+and copies the diffdesk skill file (`SKILL.md`) to the skills folder of the
+tool. The skill file tells the agent what to do when you say "use diffdesk".
+If the project has no review folder yet, setup also creates `review/`.
+
+Some tools need one more step from you. setup prints it at the end:
+
+- Claude Code: start `claude` in the project and approve the project server `diffdesk`.
+- Codex CLI: mark the project as trusted in Codex.
+- Gemini CLI: trust the project folder in Gemini CLI.
+- Cursor CLI: run `agent mcp enable diffdesk`.
+
+Then tell your agent: "use diffdesk".
+
+For a tool that setup does not know, add the MCP server by hand. The file name
+and format differ per tool. If diffdesk is not installed, use `"command": "uvx",
+"args": ["diffdesk", "mcp"]`.
+
+```json
+{ "mcpServers": { "diffdesk": { "command": "diffdesk", "args": ["mcp"] } } }
+```
 
 For an agent without MCP, add this line to its instruction file (`AGENTS.md`,
 `CLAUDE.md` or `GEMINI.md`):
@@ -78,7 +93,8 @@ For an agent without MCP, add this line to its instruction file (`AGENTS.md`,
 For every change you commit, follow the steps that `diffdesk guide` prints.
 ```
 
-Setup for each tool:
+Setup for each tool. "Tested" means a test with diffdesk 0.1.0 and an MCP entry
+written by hand, before `diffdesk setup` existed:
 
 - [Claude Code](https://github.com/ysBach/diffdesk/blob/main/docs/setup.md#claude-code): tested 2026-11-26
 - [Codex CLI](https://github.com/ysBach/diffdesk/blob/main/docs/setup.md#codex-cli): tested 2026-11-25
@@ -91,9 +107,9 @@ Setup for each tool:
 
 ## Tested with
 
-The tests on 2026-11-25 and 2026-11-26 used a small git repository with one
-bug and one failing test. Round 1: the agent fixed the bug, made a commit and
-wrote a subject.
+The tests on 2026-11-25 and 2026-11-26 used diffdesk 0.1.0 and a small git
+repository with one bug and one failing test. Round 1: the agent fixed the bug,
+made a commit and wrote a subject.
 Then a person asked for a change, with a comment and an edit of the fixed file.
 Round 2: the agent read the review, made a new commit and wrote a new subject.
 
@@ -101,7 +117,7 @@ Round 2: the agent read the review, made a new commit and wrote a new subject.
 | --- | --- | --- | --- | --- |
 | Claude Code | 2.1.308 | claude-opus-5-5 | Round 1 and round 2 passed (MCP revision 2026-07-28). | Round 1 passed (`diffdesk add`). |
 | Codex CLI | 0.162.1 | gpt-6-luna | Round 1 and round 2 passed (MCP revision 2025-06-18). | Round 1 passed (`diffdesk guide`, then `diffdesk add`). |
-| A Gemini model through shell commands (not Gemini CLI) | - | gemini-3.8-flash | Not run. | Round 1 and round 2 passed. |
+| A Gemini model through shell commands (not Gemini CLI) | - | not recorded | Not run. | Round 1 and round 2 passed. |
 | opencode | 1.19.4 | none | The server connected (MCP revision 2025-11-25). Model runs did not finish because of model service errors. | Not run. |
 
 ## License
