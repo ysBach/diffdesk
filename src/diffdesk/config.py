@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 CONFIG_NAME = "diffdesk.toml"
+# Name of the review root that ``diffdesk init`` creates in the start folder,
+# and that the root search looks for. The name is an arbitrary choice.
+DEFAULT_ROOT_NAME = "review"
 DEFAULT_PATHS = {
     "subjects": "subjects",
     "reviews": "reviews.json",
@@ -47,6 +51,64 @@ class Config:
     cache: Path
     packages: dict[str, list[str]]
     ui: dict[str, Any]
+
+
+def _find_root(start: Path) -> Path | None:
+    """Search `start` and its parent folders for a review root.
+
+    For each folder ``D``, from `start` upward, ``D`` is the root if
+    ``D/diffdesk.toml`` exists, else ``D/review`` is the root if
+    ``D/review/diffdesk.toml`` exists.
+
+    Parameters
+    ----------
+    start : Path
+        The folder where the search starts.
+
+    Returns
+    -------
+    Path or None
+        The absolute path of the first root found, or `None`.
+    """
+    start = start.resolve()
+    for folder in (start, *start.parents):
+        if (folder / CONFIG_NAME).is_file():
+            return folder
+        if (folder / DEFAULT_ROOT_NAME / CONFIG_NAME).is_file():
+            return folder / DEFAULT_ROOT_NAME
+    return None
+
+
+def resolve_root(arg: str | Path | None, start: Path, *, create: bool = False) -> Path:
+    """Return the review root of a command or a tool call.
+
+    Parameters
+    ----------
+    arg : str, Path or None
+        The review root given on the command line, if any.
+    start : Path
+        The folder where the search starts: the current folder for a
+        command, the project folder for an MCP tool.
+    create : bool, optional
+        `True` for a command that creates the root (``diffdesk init``). It
+        changes only the result when no root is found. Default: `False`.
+
+    Returns
+    -------
+    Path
+        `arg` if it is given, else the environment variable
+        ``DIFFDESK_ROOT`` if it is set and not empty, else the root that
+        the search from `start` finds (see ``_find_root``). If none is found: ``start/review`` if
+        `create` is `True`, else `start` itself, so that a root without
+        ``diffdesk.toml`` works from inside.
+    """
+    explicit = arg or os.environ.get("DIFFDESK_ROOT")
+    if explicit:
+        return Path(explicit)
+    found = _find_root(start)
+    if found is not None:
+        return found
+    return start.resolve() / DEFAULT_ROOT_NAME if create else start.resolve()
 
 
 def _rel_path(key: str, value: Any) -> PurePosixPath:

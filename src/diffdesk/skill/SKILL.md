@@ -10,21 +10,32 @@ write a subject for it: a JSON file with the commit and your reasons. A person
 reviews the subjects in a browser and accepts, rejects or asks for a change.
 You read the verdicts back and do what they ask.
 
-Run the commands below from the top folder of the git work tree. `review` is
-the review folder. Give it as the first argument of every command. Do not add
-the `review` folder to your commits.
+## Tools or commands
 
-If your tools include the diffdesk MCP tools (`init_review`, `add_subject`,
-`list_reviews`, `validate_subjects`), you can use them in place of these
-commands. Use one way only, because the MCP server can use another review folder.
+If your tools include the diffdesk MCP tools, use them. Give `project_dir`, the
+absolute path of the project folder, in every call. Else, run the commands.
+
+| Command | MCP tool |
+| --- | --- |
+| `diffdesk init` | `init_review` |
+| `diffdesk add` | `add_subject` (`commit`, `id`, `title`, `summary`, `why`) |
+| `diffdesk validate` | `validate_subjects` |
+| `diffdesk reviews --status change --status rejected` | `list_reviews` (`statuses`: change, rejected) |
+
+The review root is the folder that holds the subjects and the verdicts.
+diffdesk checks the current folder (or `project_dir`) and then each parent
+folder: a folder with `diffdesk.toml` is the root, else its `review` subfolder
+if that holds `diffdesk.toml`. Run the commands anywhere inside the project. Do
+not add the review folder to your commits.
 
 ## Send commits for review
 
-1. If the folder `review` does not exist, run `diffdesk init review`.
+1. If the project has no review root yet, run `diffdesk init` in the project
+   folder. It creates the folder `review`.
 2. Make one commit for each change. Do not put unrelated changes in one commit.
 3. For each commit, run `diffdesk add` once:
 
-       diffdesk add review --commit SHA --id FIX-1 \
+       diffdesk add --commit SHA --id FIX-1 \
            --title "Keep the last page in the pager" \
            --summary "The loop stopped one page early. It now includes the last page." \
            --why-file PATH
@@ -34,12 +45,12 @@ commands. Use one way only, because the MCP server can use another review folder
      Problem, Evidence, Fix logic, Test and Tradeoffs. Keep this file outside
      the work tree, or give `--why-file -` and write the reasons to standard input.
    - Without `--commit`, diffdesk uses the last commit (`HEAD`).
-4. Run `diffdesk validate review`. Fix each problem that it prints.
-5. Tell the user to review the subjects with `diffdesk serve review --open`.
+4. Run `diffdesk validate`. Fix each problem that it prints.
+5. Tell the user to review the subjects with `diffdesk serve --open`.
 
 ## Apply the review results
 
-1. Run `diffdesk reviews review --status change --status rejected`.
+1. Run `diffdesk reviews --status change --status rejected`.
    The output is a JSON list. If it is empty, there is nothing to do.
 2. For each subject in the list, read `comment` and `edits`.
 3. An edit file holds the full new content of one file, not a patch. Compare
@@ -48,9 +59,9 @@ commands. Use one way only, because the MCP server can use another review folder
 4. Do what the comment and the edits ask. Make a new commit.
 5. Run `diffdesk add` for the new commit with a new `--id`. Name the old
    subject ID in the reasons.
-6. Run `diffdesk validate review`. Fix each problem that it prints.
+6. Run `diffdesk validate`. Fix each problem that it prints.
 
 ## More detail
 
-Run `diffdesk guide` for the full guide: all options of `diffdesk add`, the
-fields of each review, and the subject fields.
+Run `diffdesk guide` (MCP: `get_agent_guide`) for the full guide: all options
+of `diffdesk add`, the fields of each review, and the subject fields.

@@ -34,7 +34,7 @@ from .agent import (
     schema_errors,
     validate_subjects,
 )
-from .config import CONFIG_NAME, DEFAULT_PATHS, load_config
+from .config import CONFIG_NAME, DEFAULT_PATHS, load_config, resolve_root
 from .gitio import GitError, InvalidInput
 from .index import STATUSES
 
@@ -65,9 +65,11 @@ CACHE_HINTS = {"ttlMs": 0, "cacheScope": "public"}
 
 INSTRUCTIONS = (
     "diffdesk is a review desk for commits: you write one subject per commit, "
-    "a person reviews it, and you read the verdicts back. If there is no review "
-    "root, call init_review first. Call get_agent_guide once before your first "
-    "add_subject call. After each commit, call add_subject. "
+    "a person reviews it, and you read the verdicts back. Always pass project_dir, "
+    "the absolute path of your project folder, to every tool: diffdesk finds the "
+    "review root from there. If there is no review root, call init_review first; it "
+    "creates the folder review in project_dir. Call get_agent_guide once before "
+    "your first add_subject call. After each commit, call add_subject. "
     "Later, call list_reviews to read the verdicts, comments and edits. For each "
     "subject with status change or rejected, do what the comment and the edits ask, "
     "make a new commit and call add_subject for it with a new id. Name the old "
@@ -75,20 +77,36 @@ INSTRUCTIONS = (
 )
 
 _TEXT = {"type": "string", "minLength": 1}
+_PROJECT_DIR = {
+    **_TEXT,
+    "description": (
+        "Absolute path of your project folder. Always give it. diffdesk checks this "
+        "folder and then each parent folder: a folder with diffdesk.toml is the review "
+        "root, else its review subfolder if that holds diffdesk.toml. The server option "
+        "--root and the variable DIFFDESK_ROOT come first. Default: the folder in which "
+        "the server started."
+    ),
+}
+_NO_ARGUMENTS = {
+    "type": "object",
+    "properties": {"project_dir": _PROJECT_DIR},
+    "additionalProperties": False,
+}
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "init_review",
         "title": "Create the review root",
         "description": (
-            "Create the review root of this server, as 'diffdesk init' does: "
-            "diffdesk.toml, the subjects folder and the edits folder. If the root is "
+            "Create the review root, as 'diffdesk init' does: diffdesk.toml, the "
+            "subjects folder and the edits folder. If no review root is found from "
+            "project_dir, the new root is the folder review in project_dir. If the root is "
             "inside a git repository that has a commit, and the root has no subject yet, "
             "it also writes one example subject for the first commit. Existing files are "
             "kept, so it is safe to call again. Returns root and created (the paths that "
             "this call made)."
         ),
-        "inputSchema": {"type": "object", "additionalProperties": False},
+        "inputSchema": _NO_ARGUMENTS,
         "annotations": {
             "readOnlyHint": False,
             "destructiveHint": False,
@@ -111,6 +129,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "project_dir": _PROJECT_DIR,
                 "repo": {
                     **_TEXT,
                     "description": (
@@ -198,6 +217,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "project_dir": _PROJECT_DIR,
                 "statuses": {
                     "type": "array",
                     "items": {"type": "string", "enum": list(STATUSES)},
@@ -221,7 +241,7 @@ TOOLS: list[dict[str, Any]] = [
             "add_subject, 'diffdesk reviews' is list_reviews and 'diffdesk validate' is "
             "validate_subjects."
         ),
-        "inputSchema": {"type": "object", "additionalProperties": False},
+        "inputSchema": _NO_ARGUMENTS,
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
     {
@@ -234,7 +254,7 @@ TOOLS: list[dict[str, Any]] = [
             "starts with the file path relative to the root. Problems do not make "
             "this call fail."
         ),
-        "inputSchema": {"type": "object", "additionalProperties": False},
+        "inputSchema": _NO_ARGUMENTS,
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
 ]
@@ -260,7 +280,8 @@ def _require_root(root: Path) -> None:
     ):
         return
     raise FileNotFoundError(
-        f"No review root at {root}. Call init_review to create it, then call this tool again."
+        f"No review root at {root}. Call init_review with the same project_dir to "
+        "create one, then call this tool again."
     )
 
 
@@ -306,6 +327,8 @@ def _validate_subjects(root: Path, args: dict[str, Any]) -> dict[str, Any]:
     return {"root": str(config.root), **validate_subjects(config)}
 
 
+# Tools that create the review root if no root is found.
+CREATES_ROOT = frozenset({"init_review"})
 HANDLERS: dict[str, Callable[[Path, dict[str, Any]], Any]] = {
     "init_review": _init_review,
     "add_subject": _add_subject,
@@ -443,13 +466,16 @@ def _get_prompt(params: dict[str, Any]) -> dict[str, Any]:
 
 
 class McpServer:
-    """Answer MCP messages for one review root.
+    """Answer MCP messages.
+
+    Each tool call finds its review root with ``config.resolve_root``, from
+    the ``project_dir`` argument of the call, and reads ``diffdesk.toml``
+    again, so a bad file makes that call fail, not the server.
 
     Parameters
     ----------
-    root : Path
-        The review root. Its ``diffdesk.toml`` is read again on each tool
-        call, so a bad file makes that call fail, not the server.
+    root_arg : str or None
+        The review root given with ``--root``, if any.
 
     Attributes
     ----------
@@ -457,8 +483,8 @@ class McpServer:
         Version negotiated by ``initialize``, or `None` before it.
     """
 
-    def __init__(self, root: Path) -> None:
-        self.root = root
+    def __init__(self, root_arg: str | None) -> None:
+        self.root_arg = root_arg
         self.legacy_version: str | None = None
 
     def handle(self, message: Any) -> dict[str, Any] | None:
@@ -608,35 +634,53 @@ class McpServer:
         if errors:
             return _tool_result("; ".join(errors), is_error=True)
         try:
-            value = HANDLERS[name](self.root, args)
+            value = HANDLERS[name](self._root(name, args), args)
         except (InvalidInput, GitError, OSError, ValueError) as exc:
             log.info("tool %s failed: %s", name, exc)
             return _tool_result(str(exc), is_error=True)
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         return _tool_result(text, is_error=False)
 
+    def _root(self, name: str, args: dict[str, Any]) -> Path:
+        """Return the absolute review root of one tool call.
+
+        Raises
+        ------
+        InvalidInput
+            If ``project_dir`` is not the absolute path of a folder.
+        """
+        project_dir = args.get("project_dir")
+        if project_dir is None:
+            start = Path.cwd()
+        else:
+            start = Path(project_dir)
+            if not start.is_absolute() or not start.is_dir():
+                raise InvalidInput(
+                    f"project_dir must be the absolute path of a folder: {project_dir}"
+                )
+        return resolve_root(self.root_arg, start, create=name in CREATES_ROOT).resolve()
+
 
 def _tool_result(text: str, *, is_error: bool) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
-def serve_stdio(root: Path) -> int:
+def serve_stdio(root_arg: str | None) -> int:
     """Answer MCP messages on standard input until it ends.
 
     Parameters
     ----------
-    root : Path
-        The review root.
+    root_arg : str or None
+        The review root given with ``--root``, if any.
 
     Returns
     -------
     int
         Exit code 0.
     """
-    root = root.resolve()
-    server = McpServer(root)
+    server = McpServer(root_arg)
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
-    log.info("diffdesk %s MCP server on stdio (root: %s)", __version__, root)
+    log.info("diffdesk %s MCP server on stdio (--root: %s)", __version__, root_arg)
     for line in iter(stdin.readline, b""):
         if not line.strip():
             continue

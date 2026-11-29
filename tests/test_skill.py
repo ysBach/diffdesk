@@ -56,14 +56,20 @@ def test_skill_file() -> None:
         assert value[0] not in YAML_INDICATORS
 
     steps = "\n".join(body)
-    for command in (
-        "diffdesk init review",
-        "diffdesk add review",
-        "diffdesk validate review",
-        "diffdesk reviews review --status change --status rejected",
+    for text in (
+        "diffdesk init",
+        "diffdesk add --commit SHA",
+        "diffdesk validate",
+        "diffdesk reviews --status change --status rejected",
         "diffdesk guide",
+        "`project_dir`",
+        "`init_review`",
+        "`add_subject`",
+        "`validate_subjects`",
+        "`list_reviews`",
+        "`get_agent_guide`",
     ):
-        assert command in steps
+        assert text in steps
 
 
 def test_wheel_holds_skill_file(tmp_path: Path) -> None:

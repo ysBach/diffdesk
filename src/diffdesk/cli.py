@@ -5,37 +5,19 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import sys
 import webbrowser
 from pathlib import Path
 
 from . import __version__
 from .agent import GUIDE_PATH, collect_reviews, create_subject, init_root, validate_subjects
-from .config import ConfigError, load_config
+from .config import ConfigError, load_config, resolve_root
 from .gitio import GitError, InvalidInput
 from .index import STATUSES
 from .mcp import serve_stdio
 from .server import DiffdeskServer
 
 log = logging.getLogger(__name__)
-
-
-def resolve_root(arg: str | None) -> Path:
-    """Return the review root of a command.
-
-    Parameters
-    ----------
-    arg : str or None
-        The review root given on the command line, if any.
-
-    Returns
-    -------
-    Path
-        `arg` if it is given, else the environment variable ``DIFFDESK_ROOT``
-        if it is set and not empty, else the current folder.
-    """
-    return Path(arg or os.environ.get("DIFFDESK_ROOT") or ".")
 
 
 def cmd_validate(root: Path) -> int:
@@ -183,7 +165,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"diffdesk {__version__}")
     parser.add_argument("-v", "--verbose", action="store_true", help="log every request")
     sub = parser.add_subparsers(dest="command", required=True)
-    root_help = "review root (default: $DIFFDESK_ROOT, else the current folder)"
+    found = (
+        "$DIFFDESK_ROOT, else the nearest folder at or above the current folder "
+        "that holds diffdesk.toml or review/diffdesk.toml"
+    )
+    root_help = f"review root (default: {found}, else the current folder)"
     root_arg = argparse.ArgumentParser(add_help=False)
     root_arg.add_argument("root", nargs="?", help=root_help)
     serve = sub.add_parser(
@@ -192,7 +178,8 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--host", default="127.0.0.1", help="address to bind (default: 127.0.0.1)")
     serve.add_argument("--port", type=int, default=8765, help="port (default: 8765; 0: any)")
     serve.add_argument("--open", action="store_true", help="open the page in the browser")
-    sub.add_parser("init", parents=[root_arg], help="create a review root")
+    init = sub.add_parser("init", help="create a review root")
+    init.add_argument("root", nargs="?", help=f"review root (default: {found}, else ./review)")
     sub.add_parser("validate", parents=[root_arg], help="check every subject file")
 
     add = sub.add_parser("add", parents=[root_arg], help="write a subject file for a git commit")
@@ -232,7 +219,13 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("guide", help="print the guide for coding agents")
     mcp = sub.add_parser("mcp", help="run an MCP server on standard input and output")
-    mcp.add_argument("--root", help=root_help)
+    mcp.add_argument(
+        "--root",
+        help=(
+            "review root of every tool call (default: $DIFFDESK_ROOT, else the root "
+            "found from the project_dir argument of each call)"
+        ),
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -242,10 +235,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "guide":
         sys.stdout.write(GUIDE_PATH.read_text(encoding="utf-8"))
         return 0
-    root = resolve_root(args.root)
     if args.command == "mcp":
-        return serve_stdio(root)
+        return serve_stdio(args.root)
     try:
+        root = resolve_root(args.root, Path.cwd(), create=args.command == "init")
         if args.command == "serve":
             return cmd_serve(root, args.host, args.port, args.open)
         if args.command == "init":

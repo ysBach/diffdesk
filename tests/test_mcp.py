@@ -365,7 +365,7 @@ def test_init_review(start: Callable[..., Mcp], repo: Repo, version: str) -> Non
         result = server.call(name, arguments, meta)
         assert result["isError"] is True
         assert "No review root at " in text_of(result)
-        assert "Call init_review to create it" in text_of(result)
+        assert "Call init_review with the same project_dir" in text_of(result)
     assert not root.exists()
 
     first = server.call("init_review", {}, meta)
@@ -403,9 +403,70 @@ def test_folder_without_review_root(start: Callable[..., Mcp], tmp_path: Path) -
     result = server.call("list_reviews", {})
     assert result["isError"] is True and "Call init_review" in text_of(result)
 
-    created = json.loads(text_of(server.call("init_review", {})))["created"]
-    assert len(created) == 3
+    report = json.loads(text_of(server.call("init_review", {})))
+    root = project.resolve() / "review"
+    assert Path(report["root"]) == root
+    assert [Path(path) for path in report["created"]] == [
+        root / "diffdesk.toml",
+        root / "subjects",
+        root / "edits",
+    ]
+    assert sorted(path.name for path in project.iterdir()) == ["review"]
     assert server.call("list_reviews", {})["isError"] is False
+    assert server.close() == 0
+
+
+@pytest.mark.parametrize("version", REVISIONS)
+def test_project_dir(start: Callable[..., Mcp], repo: Repo, tmp_path: Path, version: str) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    server = start(cwd=elsewhere)
+    meta = open_session(server, version)
+    listed = server.request("tools/list", meta=meta)["result"]["tools"]
+    for tool in listed:
+        assert "project_dir" in tool["inputSchema"]["properties"], tool["name"]
+    project, sub = str(repo.path), str(repo.path / "src" / "deep")
+    (repo.path / "src" / "deep").mkdir(parents=True)
+
+    report = json.loads(text_of(server.call("init_review", {"project_dir": project}, meta)))
+    root = repo.path.resolve() / "review"
+    assert Path(report["root"]) == root
+    add_args = {"project_dir": sub, "repo": project, "id": "P-1", "title": "t"}
+    added = json.loads(text_of(server.call("add_subject", add_args, meta)))
+    assert Path(added["path"]) == root / "subjects" / "repo" / "P-1.json"
+    found = json.loads(text_of(server.call("list_reviews", {"project_dir": sub}, meta)))
+    assert [item["id"] for item in found] == ["EXAMPLE-1", "P-1"]
+    checked = json.loads(text_of(server.call("validate_subjects", {"project_dir": sub}, meta)))
+    assert (Path(checked["root"]), checked["files"]) == (root, 2)
+    guide = server.call("get_agent_guide", {"project_dir": project}, meta)
+    assert text_of(guide) == GUIDE_PATH.read_text(encoding="utf-8")
+
+    assert not (elsewhere / "review").exists()
+    for bad in ("relative/path", str(tmp_path / "missing")):
+        result = server.call("list_reviews", {"project_dir": bad}, meta)
+        assert result["isError"] is True
+        assert "project_dir must be the absolute path of a folder" in text_of(result)
+    assert server.close() == 0
+
+
+def test_server_started_in_a_subfolder(start: Callable[..., Mcp], repo: Repo) -> None:
+    sub = repo.path / "src"
+    sub.mkdir()
+    (repo.path / "review").mkdir()
+    (repo.path / "review" / "diffdesk.toml").write_text("", encoding="utf-8")
+    server = start(cwd=sub)
+    report = json.loads(text_of(server.call("validate_subjects", {})))
+    assert Path(report["root"]) == repo.path.resolve() / "review"
+    assert server.close() == 0
+
+
+def test_root_option_wins_over_project_dir(
+    start: Callable[..., Mcp], root: Path, repo: Repo
+) -> None:
+    (repo.path / "diffdesk.toml").write_text("", encoding="utf-8")
+    server = start("--root", str(root))
+    report = json.loads(text_of(server.call("validate_subjects", {"project_dir": str(repo.path)})))
+    assert Path(report["root"]) == root.resolve()
     assert server.close() == 0
 
 
