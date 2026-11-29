@@ -64,15 +64,16 @@ diffdesk only saves your verdicts and comments. The agent reads them in one of
    `diffdesk reviews --waiting` (MCP tool: `list_reviews`).
 2. Click "Copy for agent" on a subject (key `y`), or "Copy all waiting" at the
    top of the page, and paste the text into the agent chat.
-3. Click "Run agent". This starts a new agent run with the same text. It is off
-   until you start diffdesk with an agent command, for example:
+3. Click "Run agent". After you confirm the folder and the command, this starts
+   a new agent run with the same text. It is off until you start diffdesk with
+   an agent command, for example (then open the link that diffdesk prints):
 
    ```bash
    diffdesk serve review --agent-command "claude -p --model sonnet --effort low --no-session-persistence"
    ```
 
 Each subject shows whether it waits for the agent, was sent to it, or was
-answered. The agent answers a subject with `diffdesk add --answers OLD-ID`. For
+answered. The agent answers a subject with `diffdesk add --answers PACKAGE/ID`. For
 the rules and the tested agent commands, read
 [docs/settings.md](https://github.com/ysBach/diffdesk/blob/main/docs/settings.md#hand-the-review-to-an-agent).
 

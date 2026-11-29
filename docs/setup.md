@@ -25,8 +25,8 @@ agent's instructions. Agents that support MCP can use the MCP server instead
    comments, line comments and edits of the subjects that wait for it.
 4. An edit file holds the full new content of a file, as you changed it. The
    agent compares it with the file at the subject's `head`.
-5. The agent commits its answer and runs `diffdesk add --answers OLD-ID`, so
-   that the old subject no longer waits.
+5. The agent commits its answer and runs `diffdesk add --answers PACKAGE/ID`,
+   so that the old subject no longer waits.
 
 If the agent rewrites a commit (rebase or amend), it runs `diffdesk add` again
 with the same `--id` and `--force`, so that the subject points at the new commit.

@@ -100,7 +100,7 @@ shown in the "More" table.
 | `branch` | string | Branch name for the tree view. Default: the branch checked out in `repo` (`HEAD` if detached, `(no repo)` without a repo). |
 | `order` | number | Position in the branch when commit order cannot decide. |
 | `depends_on` | list of strings | IDs of subjects (or package names) this subject depends on. |
-| `answers` | list of strings | IDs of older subjects whose review this subject answers. See [Agent state](#agent-state). |
+| `answers` | list of strings | Older subjects whose review this subject answers: `PACKAGE/ID`, or `ID` for a subject in the same package. See [Agent state](#agent-state). |
 | `answered_at` | string | Time of the answer (ISO 8601). `diffdesk add --answers` writes it. |
 
 Order inside a branch: subjects whose `head` is a commit come first, in
@@ -204,9 +204,24 @@ agent reads them when you tell it "use diffdesk", when you paste the text of
 (see [Run agent](#run-agent)). The copy buttons and Run agent use the same text
 from [`GET /api/prompt`](#http-api-version-1): the review root, the project
 folder, each subject with its commits, verdict, comment, line comments and edit
-paths, and the steps, which end with `diffdesk add --answers OLD-ID` and
+paths, and the steps, which end with `diffdesk add --answers PACKAGE/ID` and
 `diffdesk validate`. If the browser does not allow the copy, the page shows the
 text in a box, and "Mark as sent" marks the subjects sent.
+
+- Copy for agent, Run agent and their endpoints take only subjects in state
+  `waiting` or `sent`. The page hides both buttons on other subjects.
+- In the text, every one-line field (title, paths, IDs, line text, commits)
+  has its line breaks and other control characters replaced with spaces. The
+  comment and the text of each line comment keep their lines, inside a fenced
+  block with more backticks than any run of backticks in the text, so the text
+  cannot end the block early.
+- The project folder in the text is the folder that
+  `git rev-parse --show-toplevel` prints for the subject's `repo`, if `repo` is
+  an absolute path to that top folder.
+- The page marks the subjects sent only after the copy, with
+  `POST /api/sent` and the `state` hash that `GET /api/prompt` gave. If the
+  verdict or the line comments changed in between, the server answers 409 and
+  the page makes the text again.
 
 ### Agent state
 
@@ -235,9 +250,10 @@ of waiting subjects at the top. `diffdesk reviews` and `list_reviews` give it as
   the `answered_at` field of the answering subject, else the time the subject
   file was last changed. All times count in whole seconds, so an answer in the
   same second as the last comment does not count.
-- An ID in `answers` names the subject with that ID in the same package, else
-  every subject with that ID. `diffdesk add --answers` refuses an ID that is not
-  a subject of the review root.
+- An entry `ID` in `answers` names the subject with that ID in the package of
+  the answering subject. An entry `PACKAGE/ID` names the subject in that
+  package. `diffdesk add --answers` refuses an entry that names no subject of
+  the review root, or the new subject itself.
 - `sent.json` holds one record per subject: `{id, package, at, basis}`. `basis`
   is a hash of the verdict and the line comments at the time of the copy or run.
 
@@ -250,19 +266,40 @@ effort level. It is off by default. Turn it on for one `diffdesk serve` with
 from `diffdesk.toml`, because a cloned repository can carry that file, and never
 from a request: the page sends subject IDs only.
 
-- diffdesk splits the command with the rules of a POSIX shell (Python `shlex`)
-  and finds the program on `PATH` when it starts. Put a path with spaces or
-  backslashes in single quotes.
-- "Run agent" on a subject, or "Run agent for all waiting" at the top, starts
-  the command once. All its subjects must be in one repository.
-- The command runs in that repository, with the text of "Copy for agent" on
-  standard input. The environment variable `DIFFDESK_ROOT` names the review
-  root.
+- Run agent works only if `--host` is a loopback address (`127.0.0.1` or
+  another `127.x.x.x`, `::1`, or `localhost`). Else `diffdesk serve` stops
+  with exit code 2.
+- While Run agent is on, every POST request needs the header
+  `X-Diffdesk-Token` with a random token that `diffdesk serve` makes at start.
+  `diffdesk serve` prints the page link with the token in the fragment
+  (`#token=...`). The page keeps the token for the browser tab
+  (`sessionStorage`), removes it from the address bar, and sends it with each
+  POST. A tab opened without that link cannot save; open the printed link
+  again. Without an agent command, POST requests need no token.
+- diffdesk splits the command with the rules of a POSIX shell (Python `shlex`).
+  Put a path with spaces or backslashes in single quotes. The program must be
+  a name or an absolute path. diffdesk looks up a name only in the absolute
+  folders of `PATH`, never in the current folder; on Windows it also tries the
+  extensions in `PATHEXT`. diffdesk does not use `shutil.which` for this,
+  because on Windows it looks in the current folder first (always in Python
+  3.11, and in Python 3.12 to 3.15 unless `NoDefaultCurrentDirectoryInExePath`
+  is set). A relative path such as `./agent` is refused.
+- "Run agent" on a subject, or "Run agent for all waiting" at the top, first
+  shows the folder, the command and the subjects, and starts the command once
+  after you confirm. All the subjects must be in one work tree.
+- The `repo` of each subject must be an absolute path to the top folder of a
+  git work tree (the folder that `git rev-parse --show-toplevel` prints). Else
+  the server answers 400. The command runs in that folder, with the text of
+  "Copy for agent" on standard input. The environment variable `DIFFDESK_ROOT`
+  names the review root.
 - Standard output and standard error go to
   `<cache>/agent-runs/<time>-<package>-<ID>.log`. The text that the agent read
   is next to it, in `<time>-<package>-<ID>.prompt.txt`.
-- One run per repository at a time. A second request for the same repository
-  gets HTTP 409 until the first run ends.
+- One run per work tree at a time. diffdesk tells work trees apart by the
+  device and inode numbers of the top folder, so two paths to one folder (for
+  example a symbolic link) count as one. A second request gets HTTP 409 until
+  the first run ends. Each request about runs also collects the exit code of a
+  run that has ended.
 - The page shows each run as running, or ended with its exit code, and the log
   path. diffdesk reads the state of the process when the page asks for it
   (Refresh, a verdict, or a return to the tab). It does not poll.
@@ -319,14 +356,14 @@ writes the file atomically.
 | `--summary`, `--priority`, `--recommended`, `--branch` | Subject fields of the same name. |
 | `--why TEXT` or `--why-file PATH` | Reasons in Markdown. `--why-file -` reads standard input (UTF-8). |
 | `--tag TEXT` | Free label. Repeatable. |
-| `--answers ID` | ID of an older subject whose review this commit answers. Repeatable. Also writes `answered_at`. See [Agent state](#agent-state). |
+| `--answers PACKAGE/ID` | Older subject whose review this commit answers: `PACKAGE/ID`, or `ID` for a subject in the same package. Repeatable. Also writes `answered_at`. See [Agent state](#agent-state). |
 | `--force` | Replace an existing subject file. |
 | `--json` | Print the written subject as JSON. |
 
 The command refuses to write if the subject file exists (without `--force`), if
 another file holds a subject with the same package and ID, if the file would be
 outside the review root, if the review root does not exist, or if an ID of
-`--answers` is not a subject of the review root or is the new subject itself.
+`--answers` names no subject of the review root or names the new subject itself.
 
 ### `diffdesk reviews [ROOT]`
 
@@ -449,10 +486,10 @@ A subject is named by `id`. If two packages use the same ID, add `package`
 | `POST /api/edit` `{id, package?, path, content}` | `{id, package, path, saved}`; `content: null` removes the edit and `saved` is null |
 | `POST /api/line-comment` `{id, package?, path, side, line, text}` | `{id, package, line_comments}`: adds a line comment and returns every line comment of the subject |
 | `POST /api/line-comment` `{id, package?, comment_id, text}` | the same; replaces the text of the comment, or removes the comment if `text` is null |
-| `GET /api/prompt?id=&package=` | `{text, subjects: [{id, package}]}`: the text for an agent and the subjects it covers. `id` can repeat. Without `id`: every subject in state `waiting` or `sent`, and an empty `text` if there is none |
-| `POST /api/sent` `{subjects: [{id, package?}]}` | `{sent: [{id, package, at}]}`: marks the subjects sent |
-| `GET /api/agent-run` | `{enabled, runs: [{repo, subjects, running, exit_code, log, prompt, started_at}]}` |
-| `POST /api/agent-run` `{subjects?: [{id, package?}]}` | one run, as in `GET /api/agent-run`. Without `subjects`: every subject in state `waiting` or `sent`. 404 if Run agent is off, 409 if a run in the same repository has not ended |
+| `GET /api/prompt?id=&package=` | `{text, subjects: [{id, package}], state, repo}`: the text for an agent, the subjects it covers, a hash of their reviews, and the work tree that Run agent would use (null if there is not exactly one). `id` can repeat. Without `id`: every subject in state `waiting` or `sent`, and an empty `text` if there is none. 409 for a subject in another state |
+| `POST /api/sent` `{subjects: [{id, package?}], state}` | `{sent: [{id, package, at}]}`: marks the subjects sent. 409 if a subject does not wait, or if `state` is not the hash of the reviews now |
+| `GET /api/agent-run` | `{enabled, command, runs: [{repo, subjects, running, exit_code, log, prompt, started_at}]}` |
+| `POST /api/agent-run` `{subjects?: [{id, package?}]}` | one run, as in `GET /api/agent-run`. Without `subjects`: every subject in state `waiting` or `sent`. 400 for an empty `subjects` list or a `repo` that is not a work tree top folder, 404 if Run agent is off, 409 for a subject that does not wait or a run in the same work tree that has not ended |
 
 Details:
 
@@ -462,9 +499,11 @@ Details:
 - **Agent state**: see [Agent state](#agent-state). `by_agent_state` always has
   the keys `waiting`, `sent` and `answered`. `agent_run` is true if Run agent is
   on.
-- **Prompt**: `GET /api/prompt` with an `id` whose subject has no verdict, no
-  line comment and no edit gives 400. A GET never marks a subject sent; the page
-  sends `POST /api/sent` after the copy.
+- **Prompt**: a GET never marks a subject sent; the page sends
+  `POST /api/sent` after the copy. `subjects` in a POST body must not be an
+  empty list: leave it out to mean every waiting subject.
+- **Token**: while Run agent is on, every POST needs the header
+  `X-Diffdesk-Token`; without the right token the server answers 403.
 - **Light subject**: `{id, package, branch, title, priority, origin, recommended,
   senior_verdict, status, agent_state, edited, order, files_count, lines_added,
   lines_deleted}`.
@@ -530,4 +569,7 @@ arguments and no shell, and writes go only to `reviews.json`,
 `line-comments.json`, `sent.json` and `edits/` (and the cache folder). The
 server starts a program only for `POST /api/agent-run`, only if
 `--agent-command` or `DIFFDESK_AGENT_COMMAND` set it, with a list of arguments
-and no shell.
+and no shell. Then it listens only on a loopback address, and every POST needs
+the token (see [Run agent](#run-agent)). `diffdesk.toml` is refused if two
+`[paths]` keys name the same path, or if a path is inside the folder of another
+key (names compared without case).
