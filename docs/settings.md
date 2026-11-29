@@ -38,9 +38,22 @@ review/
   .diffdesk-cache/       written by diffdesk: line counts (safe to delete)
 ```
 
-Commands that take a review root (`serve`, `init`, `validate`, `add`, `reviews`
-and `mcp`) find it in this order: the folder on the command line (`--root PATH`
-for `mcp`), the environment variable `DIFFDESK_ROOT`, the current folder.
+Every command and every MCP tool finds the review root with the same rule:
+
+1. The folder on the command line (`--root PATH` for `mcp`).
+2. Else the environment variable `DIFFDESK_ROOT`, if it is set and not empty.
+3. Else a search from the start folder upward. diffdesk checks the start folder
+   and then each parent folder. A folder with `diffdesk.toml` is the root. Else
+   its subfolder `review` is the root, if `review/diffdesk.toml` exists. The
+   first match wins.
+4. Else, if nothing is found, `diffdesk init` and the MCP tool `init_review`
+   create `<start folder>/review`. The other commands use the start folder
+   itself, so a root without `diffdesk.toml` still works when you give it or
+   work inside it.
+
+The start folder is the current folder for a command. For an MCP tool, it is
+the `project_dir` argument of the call, else the folder in which the server
+started. The folder name `review` is an arbitrary choice.
 
 If `review/` is inside a git repository that has at least one commit, `init`
 also writes `review/subjects/example/EXAMPLE-1.json`, which shows the first
@@ -145,10 +158,10 @@ defaults" removes the values chosen in the browser.
 
 ## Commands
 
-The commands are `serve`, `init`, `validate`, `add`, `reviews`, `guide` and
-`mcp`. `diffdesk <command> --help` lists the options of each one. This section
-describes the commands that agents use. For `mcp`, read
-[setup.md](setup.md#two-ways-to-connect).
+The commands are `serve`, `init`, `validate`, `add`, `reviews`, `guide`, `mcp`
+and `setup`. `diffdesk <command> --help` lists the options of each one. This
+section describes the commands that agents use, the MCP argument `project_dir`
+and `setup`. For more about `mcp`, read [setup.md](setup.md#two-ways-to-connect).
 
 ### `diffdesk add [ROOT]`
 
@@ -197,6 +210,52 @@ Filters: `--status STATUS` (repeatable), `--package NAME`, `--id ID`.
 ### `diffdesk guide`
 
 Prints the guide for agents. The text is `agent_guide.md` inside the package.
+
+### MCP argument `project_dir`
+
+Every tool of `diffdesk mcp` takes the optional argument `project_dir`: the
+absolute path of the agent's project folder. It is the start folder of the
+[review root rule](#review-root). Default: the folder in which the server
+started. The server instructions tell agents to give it in every call, because
+the folder in which a tool starts the server can differ from the project folder.
+A value that is not the absolute path of a folder makes the call fail.
+
+### `diffdesk setup TOOL [TOOL ...]`
+
+Connects AI tools to diffdesk in the current folder, the project folder. For
+each tool, it adds a `diffdesk` MCP server to the project configuration file of
+the tool and copies the diffdesk skill file to `<skills folder>/diffdesk/SKILL.md`.
+If the review root that the [rule](#review-root) selects has no `diffdesk.toml`,
+it creates the root as `diffdesk init` does. It does not write user-level files.
+
+| Tool | MCP file | Entry | Skills folder |
+| --- | --- | --- | --- |
+| `claude-code` | `.mcp.json` | `mcpServers.diffdesk` | `.claude/skills` |
+| `codex` | `.codex/config.toml` | `[mcp_servers.diffdesk]` | `.agents/skills` |
+| `gemini` | `.gemini/settings.json` | `mcpServers.diffdesk` | `.agents/skills` |
+| `cursor` | `.cursor/mcp.json` | `mcpServers.diffdesk`, with `"type": "stdio"` | `.agents/skills` |
+| `opencode` | `opencode.json` | `mcp.servers.diffdesk`, with `"type": "local"`, the command as a list and `"enabled": true` | `.agents/skills` |
+| `vscode` | `.vscode/mcp.json` | `servers.diffdesk`, with `"type": "stdio"` | `.github/skills` |
+| `devin` | `.devin/mcp_config.json` | `mcpServers.diffdesk` | `.agents/skills` |
+| `grok` | `.grok/config.toml` | `[mcp_servers.diffdesk]` | `.agents/skills` |
+
+The server command is `diffdesk mcp` if the `diffdesk` command is on `PATH`,
+else `uvx diffdesk mcp`. Several tools that share a skills folder get one copy.
+
+- A file that exists keeps all its other content, its key order and its line
+  endings. setup writes a JSON file again with an indent of 2 spaces, and adds a
+  TOML table at the end of the file.
+- An existing `diffdesk` entry and an existing skill file are left alone. In
+  `opencode.json`, an entry in the older shape `mcp.diffdesk` also counts. A
+  second run changes nothing.
+- setup does not write a file that it cannot parse, for example JSON with
+  comments. It prints the text to add by hand, and exits with 1 after the other
+  steps.
+- `--dry-run` prints what would change and writes nothing.
+
+At the end, setup prints one line per tool with the step that you still must do
+in that tool, for example approve the server in Claude Code or trust the
+project in Codex, and then "Then tell your agent: use diffdesk".
 
 ### Exit codes
 
