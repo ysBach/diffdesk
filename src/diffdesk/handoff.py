@@ -19,13 +19,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import shlex
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from . import gitio
 from .config import Config
-from .index import Key, Snapshot, Subject, write_atomic
+from .index import Key, Snapshot, Subject, answer_key, write_atomic
 
 AGENT_STATES = ("waiting", "sent", "answered")
 # States in which the agent still has to act.
@@ -153,6 +157,73 @@ def write_sent(
     return new
 
 
+def review_state(
+    snap: Snapshot, keys: list[Key], line_comments: dict[Key, list[dict[str, Any]]]
+) -> str:
+    """Return a hash of the reviews of `keys`, in order.
+
+    ``GET /api/prompt`` returns it, and ``POST /api/sent`` must send it back,
+    so that a subject whose review changed after the copy is not marked sent.
+    """
+    data = [
+        [
+            package,
+            sid,
+            review_basis(
+                snap.review.get((package, sid)),
+                snap.history_count.get((package, sid), 0),
+                line_comments.get((package, sid), []),
+            ),
+        ]
+        for package, sid in keys
+    ]
+    return hashlib.sha1(json.dumps(data).encode()).hexdigest()[:16]
+
+
+def work_tree(repo: Any) -> str | None:
+    """Return the top folder of the git work tree that `repo` names.
+
+    Returns
+    -------
+    str or None
+        The path that ``git rev-parse --show-toplevel`` prints, if `repo` is
+        an absolute path and that top folder is `repo` itself (the same
+        folder on disk). Else `None`, for example for a relative path, a
+        subfolder of a work tree, or a folder outside git.
+    """
+    if not isinstance(repo, str) or not os.path.isabs(repo) or not os.path.isdir(repo):
+        return None
+    top = gitio.toplevel(repo)
+    try:
+        return top if top is not None and os.path.samefile(top, repo) else None
+    except OSError:
+        return None
+
+
+def one_line(value: Any) -> str:
+    """Return `value` as text with every control character and line break made a space."""
+    return "".join(
+        " " if unicodedata.category(ch) in ("Cc", "Zl", "Zp") else ch for ch in str(value)
+    )
+
+
+def text_block(text: str) -> list[str]:
+    """Return text written by the person as the lines of a fenced block.
+
+    Line breaks are kept; other control characters become spaces. The fence
+    has more backticks than the longest run of backticks in the text, so no
+    line of the text can close the block.
+    """
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(
+        " " if ch not in "\n\t" and unicodedata.category(ch) in ("Cc", "Zl", "Zp") else ch
+        for ch in text
+    )
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [fence, *text.split("\n"), fence]
+
+
 def answer_time(subject: Subject) -> float:
     """Return the time of the answer of `subject`, in whole seconds since the epoch.
 
@@ -167,9 +238,9 @@ def answer_time(subject: Subject) -> float:
 def answers_of(snap: Snapshot) -> dict[Key, list[tuple[float, Subject]]]:
     """Return the subjects that answer each subject, oldest answer first.
 
-    An ID in ``answers`` names the subject with that ID in the same package
-    if there is one, else every subject with that ID. A subject never
-    answers itself.
+    An entry ``ID`` in ``answers`` names the subject with that ID in the
+    package of the answering subject, and ``PACKAGE/ID`` names the subject
+    in that package. A subject never answers itself.
 
     Returns
     -------
@@ -183,11 +254,10 @@ def answers_of(snap: Snapshot) -> dict[Key, list[tuple[float, Subject]]]:
         if not s.answers:
             continue
         when = answer_time(s)
-        for target_id in s.answers:
-            same = snap.by_key.get((s.package, target_id))
-            for target in [same] if same is not None else snap.by_id.get(target_id, []):
-                if target.key != s.key:
-                    out.setdefault(target.key, []).append((when, s))
+        for entry in s.answers:
+            key = answer_key(entry, s.package)
+            if key in snap.by_key and key != s.key:
+                out.setdefault(key, []).append((when, s))
     for items in out.values():
         items.sort(key=lambda item: (item[0], item[1].package, item[1].id))
     snap.memo["answers"] = out
@@ -250,6 +320,11 @@ def agent_states(
 def build_prompt(config: Config, items: list[dict[str, Any]]) -> str:
     """Return a self-contained prompt that asks an agent to act on reviews.
 
+    One-line fields (title, paths, IDs, line text, commits) have their control
+    characters and line breaks replaced with spaces. Text that the person
+    wrote (the comment and the line comments) is in fenced blocks that the
+    text cannot close.
+
     Parameters
     ----------
     config : Config
@@ -266,38 +341,52 @@ def build_prompt(config: Config, items: list[dict[str, Any]]) -> str:
     """
     if not items:
         return ""
-    root = str(config.root)
-    repos = list(dict.fromkeys(item["repo"] for item in items))
-    single = len(repos) == 1
+    root = one_line(config.root)
+    tops = {repo: work_tree(repo) for repo in dict.fromkeys(item["repo"] for item in items)}
+
+    def folder(repo: Any) -> str:
+        if tops[repo] is not None:
+            return one_line(tops[repo])
+        if not repo:
+            return "none given"
+        return f"not found ({one_line(repo)!r} is not the top folder of a git work tree)"
+
+    single = len(tops) == 1
     lines = [
         "Act on the review of the diffdesk subjects below. A person reviewed each subject",
         "in diffdesk, a review desk for git commits, and wrote a verdict and comments.",
+        "Text in fenced blocks was written by the person.",
         "",
         f"Review root (the folder that holds the subjects and the reviews): {root}",
     ]
     if single:
-        lines.append(f"Project folder (git work tree): {repos[0] or 'none given'}")
+        lines.append(f"Project folder (git work tree): {folder(items[0]['repo'])}")
     for item in items:
-        lines += ["", f"## Subject {item['id']} (package {item['package']}): {item['title']}", ""]
+        sid, package = one_line(item["id"]), one_line(item["package"])
+        lines += ["", f"## Subject {package}/{sid}: {one_line(item['title'])}", ""]
         if not single:
-            lines.append(f"- Project folder (git work tree): {item['repo'] or 'none given'}")
+            lines.append(f"- Project folder (git work tree): {folder(item['repo'])}")
         if item.get("base") and item.get("head"):
-            lines.append(f"- Commits: {item['base']}..{item['head']}")
+            lines.append(f"- Commits: {one_line(item['base'])}..{one_line(item['head'])}")
         else:
             lines.append("- Commits: none (the subject has no diff)")
         verdict = STATUS_VERDICT.get(item["status"])
-        when = f", at {item['at']}" if item.get("at") else ""
+        when = f", at {one_line(item['at'])}" if item.get("at") else ""
         lines.append(f"- Verdict: {verdict}{when}" if verdict else "- Verdict: none yet")
-        lines.append(f"- Comment: {item['comment']}" if item.get("comment") else "- Comment: none")
+        if item.get("comment"):
+            lines += ["- Comment:", *text_block(item["comment"])]
+        else:
+            lines.append("- Comment: none")
         if item["line_comments"]:
             lines.append("- Line comments:")
             for c in item["line_comments"]:
                 side = "old code" if c["side"] == "base" else "new code"
                 lines += [
-                    f"  - {c['path']}, side {c['side']} ({side}), line {c['line']}, "
-                    f"commit {c['commit']}",
-                    f"    Line text: {c['line_text']}",
-                    f"    Comment: {c['text']}",
+                    f"  - {one_line(c['path'])}, side {one_line(c['side'])} ({side}), "
+                    f"line {one_line(c['line'])}, commit {one_line(c['commit'])}",
+                    f"    Line text: {one_line(c['line_text'])}",
+                    "    Comment:",
+                    *text_block(str(c["text"])),
                 ]
         else:
             lines.append("- Line comments: none")
@@ -305,13 +394,19 @@ def build_prompt(config: Config, items: list[dict[str, Any]]) -> str:
             lines.append(
                 "- Edits (each file holds the full new content of one file, not a patch):"
             )
-            lines += [f"  - {e['path']}: {e['edit_file']}" for e in item["edits"]]
-    add_lines = [
-        f"   - For {item['id']}: diffdesk add {shlex.quote(root)} --repo "
-        f"{shlex.quote(item['repo']) if item['repo'] else 'REPO'} --package {item['package']} "
-        f"--commit NEW-SHA --id NEW-ID --title TITLE --answers {item['id']} --why-file -"
-        for item in items
-    ]
+            lines += [
+                f"  - {one_line(e['path'])}: {one_line(e['edit_file'])}" for e in item["edits"]
+            ]
+    add_lines = []
+    for item in items:
+        top = tops[item["repo"]]
+        target = f"{one_line(item['package'])}/{one_line(item['id'])}"
+        add_lines.append(
+            f"   - For {target}: diffdesk add {shlex.quote(root)} --repo "
+            f"{shlex.quote(one_line(top)) if top else 'REPO'} --package "
+            f"{shlex.quote(one_line(item['package']))} --commit NEW-SHA --id NEW-ID "
+            f"--title TITLE --answers {shlex.quote(target)} --why-file -"
+        )
     lines += [
         "",
         "## Steps",
@@ -324,15 +419,16 @@ def build_prompt(config: Config, items: list[dict[str, Any]]) -> str:
         "2. Make one new commit for each subject. Do not commit the review root.",
         "3. For each new commit, write a new subject that answers the old one. Write your",
         "   reasons in Markdown on standard input, with the headings Problem, Evidence,",
-        "   Fix logic, Test and Tradeoffs, and name the old subject ID in them:",
+        "   Fix logic, Test and Tradeoffs, and name the old subject in them:",
         *add_lines,
         "   If you have the diffdesk MCP tools, call add_subject instead: project_dir is",
-        "   the review root above, repo is the project folder, answers is the old subject",
-        "   ID, and give commit, id, title, why and package too.",
+        "   the review root above, repo is the project folder, answers is PACKAGE/ID of",
+        "   the old subject, and give commit, id, title, why and package too.",
         f"4. Run: diffdesk validate {shlex.quote(root)}",
         "   Fix each problem that it prints (MCP: validate_subjects with the same",
         "   project_dir).",
         "",
-        "If the diffdesk command is not found, run uvx diffdesk instead.",
+        "If the diffdesk command is not found, or it does not know --answers, run",
+        'uvx --from "diffdesk>=0.3" diffdesk instead.',
     ]
     return "\n".join(lines) + "\n"

@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import ipaddress
 import json
 import logging
 import mimetypes
 import os
 import re
 import secrets
+import shlex
 import socket
 import subprocess
 import threading
@@ -32,7 +34,16 @@ from . import __version__, gitio
 from .agent import collect_reviews
 from .config import Config
 from .gitio import GitError, InvalidInput, Numstat
-from .handoff import AGENT_STATES, agent_states, build_prompt, read_sent, write_sent
+from .handoff import (
+    AGENT_STATES,
+    WAITING_STATES,
+    agent_states,
+    build_prompt,
+    read_sent,
+    review_state,
+    work_tree,
+    write_sent,
+)
 from .index import (
     SIDES,
     STATUSES,
@@ -120,8 +131,25 @@ LANGUAGES = {
 LANGUAGE_NAMES = {"Makefile": "makefile", "Dockerfile": "dockerfile", "CMakeLists.txt": "cmake"}
 
 
+TOKEN_HEADER = "X-Diffdesk-Token"
+
+
 class Conflict(RuntimeError):
-    """The request names commits that the subject no longer points at (HTTP 409)."""
+    """The request conflicts with the current state (HTTP 409).
+
+    For example, it names commits that the subject no longer points at, or a
+    subject that does not wait for the agent.
+    """
+
+
+def is_loopback(host: str) -> bool:
+    """Whether `host` is ``localhost`` or a loopback IP address (``127.0.0.0/8``, ``::1``)."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 def language_of(path: str) -> str | None:
@@ -234,7 +262,19 @@ class DiffdeskServer(ThreadingHTTPServer):
         Program and arguments of the agent that ``POST /api/agent-run``
         starts, with the prompt on standard input. `None` (default) turns
         the endpoint off. Only the command line or the environment of
-        ``diffdesk serve`` sets it, never a file or a request.
+        ``diffdesk serve`` sets it, never a file or a request. With a
+        command, `host` must be a loopback address, and every POST request
+        needs the header ``X-Diffdesk-Token`` with `token`.
+
+    Attributes
+    ----------
+    token : str or None
+        Random token made at start if `agent_command` is given, else `None`.
+
+    Raises
+    ------
+    ValueError
+        If `agent_command` is given and `host` is not a loopback address.
     """
 
     daemon_threads = True
@@ -242,11 +282,14 @@ class DiffdeskServer(ThreadingHTTPServer):
     def __init__(
         self, config: Config, host: str, port: int, agent_command: list[str] | None = None
     ) -> None:
+        if agent_command is not None and not is_loopback(host):
+            raise ValueError(f"Run agent needs a loopback address to listen on, not {host!r}")
         if ":" in host:
             self.address_family = socket.AF_INET6
         super().__init__((host, port), Handler)
         self.config = config
         self.agent_command = agent_command
+        self.token = secrets.token_urlsafe(32) if agent_command is not None else None
         # One run per repository, keyed by the resolved path of the work tree.
         self.runs: dict[str, AgentRun] = {}
         self.runs_lock = threading.Lock()
@@ -444,30 +487,41 @@ class DiffdeskServer(ThreadingHTTPServer):
 
         Raises
         ------
-        InvalidInput
-            If a named subject has no verdict, no line comment and no edit.
+        Conflict
+            If a named subject does not wait for the agent.
         """
         if not keys:
             return collect_reviews(self.config, waiting=True, snapshot=snap)
         items = {(i["package"], i["id"]): i for i in collect_reviews(self.config, snapshot=snap)}
         chosen = [items[key] for key in keys]
         for item in chosen:
-            if item["verdict"] is None and not item["line_comments"] and not item["edits"]:
-                raise InvalidInput(
-                    f"Subject {item['id']} has no verdict, line comment or edit to send"
+            if item["agent_state"] not in WAITING_STATES:
+                raise Conflict(
+                    f"Subject {item['package']}/{item['id']} does not wait for the agent "
+                    f"(agent state: {item['agent_state']})"
                 )
         return chosen
 
     def prompt(self, query: dict[str, list[str]]) -> dict[str, Any]:
-        """Return ``GET /api/prompt``: the prompt for an agent and the subjects it covers."""
+        """Return ``GET /api/prompt``: the prompt for an agent and the subjects it covers.
+
+        ``state`` is a hash of the reviews in the prompt; ``POST /api/sent``
+        needs it. ``repo`` is the work tree that Run agent would use, or
+        `None` if the subjects do not share one valid work tree.
+        """
         snap = self.index.snapshot()
         package = _param(query, "package") or None
         ids = [v for v in query.get("id", []) if v]
         keys = list(dict.fromkeys(snap.find(sid, package).key for sid in ids))
         items = self.prompt_items(snap, keys)
+        covered = [(i["package"], i["id"]) for i in items]
+        line_comments = line_comments_by_subject(self.config.line_comments)
+        tops = {work_tree(i["repo"]) for i in items}
         return {
             "text": build_prompt(self.config, items),
-            "subjects": [{"id": i["id"], "package": i["package"]} for i in items],
+            "subjects": [{"id": sid, "package": pkg} for pkg, sid in covered],
+            "state": review_state(snap, covered, line_comments),
+            "repo": tops.pop() if len(tops) == 1 else None,
         }
 
     def flow(self) -> dict[str, Any]:
@@ -700,54 +754,78 @@ class DiffdeskServer(ThreadingHTTPServer):
         Raises
         ------
         InvalidInput
-            If ``subjects`` is not a list of ``{id, package?}`` objects, or an
-            ID is not valid or not unique.
+            If ``subjects`` is not a list of ``{id, package?}`` objects, the
+            list is empty, or an ID is not valid or not unique.
         NotFound
             If no subject matches an entry.
         """
         entries = body.get("subjects")
         if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
             raise InvalidInput("'subjects' must be a list of objects {id, package}")
+        if not entries:
+            raise InvalidInput(
+                "'subjects' must not be empty; leave it out for every waiting subject"
+            )
         return list(dict.fromkeys(snap.find(e.get("id"), e.get("package")).key for e in entries))
 
     def mark_sent(self, body: dict[str, Any]) -> dict[str, Any]:
-        """Record that the person copied the prompt of the listed subjects (``POST /api/sent``)."""
+        """Record that the person copied the prompt of the listed subjects (``POST /api/sent``).
+
+        Raises
+        ------
+        InvalidInput
+            If ``subjects`` is not valid, or ``state`` is missing.
+        Conflict
+            If a subject does not wait for the agent, or ``state`` is not the
+            hash of the reviews now (the review changed after the copy).
+        """
         snap = self.index.snapshot()
         keys = self.subject_keys(snap, body)
-        if not keys:
-            raise InvalidInput("'subjects' must not be empty")
+        state = body.get("state")
+        if not isinstance(state, str) or not state:
+            raise InvalidInput("'state' is required: the state from GET /api/prompt")
+        self.prompt_items(snap, keys)
+        line_comments = line_comments_by_subject(self.config.line_comments)
+        if state != review_state(snap, keys, line_comments):
+            raise Conflict("The review changed after the copy; get the prompt again")
         with self.sent_lock:
-            records = write_sent(
-                self.config, snap, keys, line_comments_by_subject(self.config.line_comments)
-            )
+            records = write_sent(self.config, snap, keys, line_comments)
         log.info("sent: %s", ", ".join(f"{r['package']}/{r['id']}" for r in records))
         return {"sent": [{k: r[k] for k in ("id", "package", "at")} for r in records]}
 
     def agent_runs(self) -> dict[str, Any]:
-        """Return ``GET /api/agent-run``: whether runs are on, and every run so far."""
+        """Return ``GET /api/agent-run``: whether runs are on, the command, and every run so far.
+
+        Reading the state of each run also reaps a process that has ended.
+        """
         with self.runs_lock:
             runs = [run.info() for run in self.runs.values()]
-        return {"enabled": self.agent_command is not None, "runs": runs}
+        command = shlex.join(self.agent_command) if self.agent_command else None
+        return {"enabled": self.agent_command is not None, "command": command, "runs": runs}
 
     def start_agent_run(self, body: dict[str, Any]) -> dict[str, Any]:
         """Start the agent command for the listed subjects (``POST /api/agent-run``).
 
         The body names subjects only; every other field is ignored. Without
         ``subjects``, the run covers every subject that waits for the agent.
-        All subjects must be in one repository. The command runs in that
-        repository with the prompt (also saved in the cache folder) on
-        standard input, standard output and standard error go to a log file
-        in the cache folder, and ``DIFFDESK_ROOT`` names the review root.
+        Each subject must wait for the agent, and its ``repo`` must be the
+        absolute path of the top folder of a git work tree; all must be in
+        one work tree. The command runs in that folder with the prompt (also
+        saved in the cache folder) on standard input, standard output and
+        standard error go to a log file in the cache folder, and
+        ``DIFFDESK_ROOT`` names the review root.
 
         Raises
         ------
         NotFound
             If runs are off.
         InvalidInput
-            If no subject is named or waiting, a subject has no repository,
-            or the subjects are in more than one repository.
+            If ``subjects`` is empty or not valid, no subject waits, a
+            ``repo`` is not the top folder of a work tree, or the subjects
+            are in more than one work tree.
         Conflict
-            If a run in the same repository has not ended.
+            If a named subject does not wait for the agent, or a run in the
+            same work tree has not ended.
         OSError
             If the command cannot be started.
         """
@@ -761,20 +839,22 @@ class DiffdeskServer(ThreadingHTTPServer):
         items = self.prompt_items(snap, keys)
         if not items:
             raise InvalidInput("No subject waits for the agent")
-        no_repo = [i["id"] for i in items if not i["repo"]]
-        if no_repo:
+        tops: dict[tuple[int, int], str] = {}
+        for item in items:
+            top = work_tree(item["repo"])
+            if top is None:
+                raise InvalidInput(
+                    f"Subject {item['package']}/{item['id']}: repo {item['repo']!r} is not the "
+                    "absolute path of the top folder of a git work tree"
+                )
+            st = os.stat(top)
+            tops.setdefault((st.st_dev, st.st_ino), top)
+        if len(tops) > 1:
             raise InvalidInput(
-                f"Subject {', '.join(no_repo)} has no repository, so no agent can start there"
+                f"The subjects are in {len(tops)} work trees ({', '.join(tops.values())}); "
+                "run the agent for one work tree at a time"
             )
-        repos = sorted({str(Path(i["repo"]).resolve()) for i in items})
-        if len(repos) > 1:
-            raise InvalidInput(
-                f"The subjects are in {len(repos)} repositories ({', '.join(repos)}); "
-                "run the agent for one repository at a time"
-            )
-        repo = repos[0]
-        if not Path(repo).is_dir():
-            raise InvalidInput(f"Repository folder not found: {repo}")
+        [(key, repo)] = tops.items()
         text = build_prompt(self.config, items)
         subjects = [{"id": i["id"], "package": i["package"]} for i in items]
         now = datetime.now().astimezone()
@@ -782,9 +862,11 @@ class DiffdeskServer(ThreadingHTTPServer):
         name = f"{now.strftime('%Y%m%dT%H%M%S%f')}-{items[0]['package']}-{items[0]['id']}"
         folder = self.config.cache / "agent-runs"
         with self.runs_lock:
-            old = self.runs.get(repo)
-            if old is not None and old.process.poll() is None:
-                raise Conflict(f"An agent run in {repo} has not ended; its log is {old.log}")
+            for run in self.runs.values():
+                run.process.poll()
+            old = self.runs.get(key)
+            if old is not None and old.process.returncode is None:
+                raise Conflict(f"An agent run in {old.repo} has not ended; its log is {old.log}")
             folder.mkdir(parents=True, exist_ok=True)
             prompt_path = folder / f"{name}.prompt.txt"
             log_path = folder / f"{name}.log"
@@ -807,7 +889,7 @@ class DiffdeskServer(ThreadingHTTPServer):
             run = AgentRun(
                 repo, subjects, process, log_path, prompt_path, now.isoformat(timespec="seconds")
             )
-            self.runs[repo] = run
+            self.runs[key] = run
         with self.sent_lock:
             write_sent(
                 self.config,
@@ -1003,6 +1085,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error_json(HTTPStatus.FORBIDDEN, "Host not allowed")
         return False
 
+    def token_ok(self) -> bool:
+        """Reject a POST without the right token, if the server has a token (Run agent is on)."""
+        token = self.server.token
+        if token is None:
+            return True
+        given = self.headers.get(TOKEN_HEADER, "").encode("utf-8", "replace")
+        if secrets.compare_digest(given, token.encode()):
+            return True
+        self.send_error_json(
+            HTTPStatus.FORBIDDEN,
+            "Missing or wrong token. Open the page with the link that diffdesk serve printed.",
+        )
+        return False
+
     def origin_ok(self) -> bool:
         """Reject writes from other origins."""
         origin = self.headers.get("Origin")
@@ -1067,7 +1163,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self.note_body()
-        if not self.host_ok() or not self.origin_ok():
+        if not self.host_ok() or not self.origin_ok() or not self.token_ok():
             return
         if self.headers.get_content_type() != "application/json":
             self.send_error_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Send application/json")

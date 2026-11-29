@@ -238,6 +238,9 @@ def test_requests_before_initialize(start: Callable[..., Mcp], root: Path) -> No
     assert server.close() == 0
 
 
+T_REVIEW = "2026-03-01T10:00:00+00:00"
+
+
 def test_tools(start: Callable[..., Mcp], root: Path, repo: Repo) -> None:
     server = start("--root", str(root))
     args = {
@@ -261,6 +264,14 @@ def test_tools(start: Callable[..., Mcp], root: Path, repo: Repo) -> None:
     added = json.loads(text_of(server.call("add_subject", answer)))
     assert added["subject"]["answers"] == ["MCP-1"]
     assert "answered_at" in added["subject"]
+
+    review = {"id": "A-3", "package": "alpha", "verdict": "change", "comment": "x"}
+    (root / "reviews.json").write_text(json.dumps([{**review, "at": T_REVIEW}]), "utf-8")
+    waiting = json.loads(text_of(server.call("list_reviews", {"waiting": True})))
+    assert [(i["package"], i["id"], i["agent_state"]) for i in waiting] == [
+        ("alpha", "A-3", "waiting")
+    ]
+    (root / "reviews.json").unlink()
 
     found = server.call(
         "list_reviews", {"statuses": ["pending"], "package": "alpha", "id": "MCP-1"}
@@ -301,6 +312,7 @@ def test_tool_errors(start: Callable[..., Mcp], root: Path, repo: Repo, tmp_path
         ("add_subject", {**base, "id": "X", "force": "yes"}, "arguments.force: must be boolean"),
         ("add_subject", {**base, "id": "X", "answers": ["NOPE"]}, "No subject to answer"),
         ("list_reviews", {"statuses": ["done"]}, "must be one of"),
+        ("list_reviews", {"waiting": "yes"}, "arguments.waiting: must be boolean"),
         ("get_agent_guide", {"x": 1}, "unknown field 'x'"),
     ]
     for name, arguments, message in cases:

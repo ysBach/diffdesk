@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import shlex
-import shutil
 import sys
 import webbrowser
 from pathlib import Path
@@ -25,7 +24,7 @@ from .config import (
 from .gitio import GitError, InvalidInput
 from .index import STATUSES
 from .mcp import serve_stdio
-from .server import DiffdeskServer
+from .server import DiffdeskServer, is_loopback
 from .setup_tools import SETUP_TOOLS, run_setup
 
 log = logging.getLogger(__name__)
@@ -145,11 +144,60 @@ def cmd_reviews(root: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def find_program(name: str, windows: bool = os.name == "nt") -> str:
+    """Find the program of the agent command, never in the current folder.
+
+    ``shutil.which`` is not used, because on Windows it can look in the
+    current folder first: always in Python 3.11, and in Python 3.12 to 3.15
+    unless ``NoDefaultCurrentDirectoryInExePath`` is set.
+
+    Parameters
+    ----------
+    name : str
+        A program name, looked up in the absolute folders of ``PATH`` only,
+        or an absolute path.
+    windows : bool, optional
+        Also try the extensions in ``PATHEXT``, as Windows does. Default:
+        `True` on Windows.
+
+    Returns
+    -------
+    str
+        The absolute path of the program.
+
+    Raises
+    ------
+    ValueError
+        If `name` is a relative path with a folder part, or no program is found.
+    """
+    if os.path.isabs(name):
+        candidates = [name]
+    elif os.sep in name or "/" in name or (os.altsep and os.altsep in name):
+        raise ValueError(
+            f"Give the agent program as a name on PATH or as an absolute path, not {name!r}"
+        )
+    else:
+        folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
+        # An empty or relative entry of PATH means a folder below the current one.
+        candidates = [os.path.join(folder, name) for folder in folders if os.path.isabs(folder)]
+    suffixes = [""]
+    if windows:
+        pathext = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+        known = any(name.upper().endswith(e.upper()) for e in pathext)
+        suffixes = ([""] if known else []) + pathext
+    for candidate in candidates:
+        for suffix in suffixes:
+            path = candidate + suffix
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return os.path.abspath(path)
+    raise ValueError(f"Agent command not found: {name}")
+
+
 def split_agent_command(text: str) -> list[str]:
     """Split the agent command into a program and its arguments.
 
     The text is split with the rules of a POSIX shell (``shlex.split``), and
-    the program is looked up on ``PATH``.
+    the program is found with `find_program`.
 
     Parameters
     ----------
@@ -173,10 +221,7 @@ def split_agent_command(text: str) -> list[str]:
         raise ValueError(f"Cannot split the agent command {text!r}: {exc}") from None
     if not argv:
         raise ValueError("The agent command is empty")
-    program = shutil.which(argv[0])
-    if program is None:
-        raise ValueError(f"Agent command not found: {argv[0]}")
-    return [os.path.abspath(program), *argv[1:]]
+    return [find_program(argv[0]), *argv[1:]]
 
 
 def cmd_serve(
@@ -192,6 +237,9 @@ def cmd_serve(
     bound = httpd.server_address[1]
     shown = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
     url = f"http://{f'[{shown}]' if ':' in shown else shown}:{bound}/"
+    if httpd.token is not None:
+        # The page reads the token from the fragment, which the browser never sends.
+        url += f"#token={httpd.token}"
     print(f"diffdesk {__version__} on {url} (root: {config.root})", flush=True)
     if agent_command:
         print(f"Run agent: {shlex.join(agent_command)}", flush=True)
@@ -345,6 +393,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "serve":
             text = args.agent_command or os.environ.get("DIFFDESK_AGENT_COMMAND")
             try:
+                if text and not is_loopback(args.host):
+                    raise ValueError(
+                        f"Run agent needs a loopback --host (127.0.0.1, ::1 or localhost), "
+                        f"not {args.host!r}"
+                    )
                 agent_command = split_agent_command(text) if text else None
             except ValueError as exc:
                 print(f"diffdesk: {exc}", file=sys.stderr)
