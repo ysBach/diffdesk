@@ -190,6 +190,8 @@ async function sendVerdict(verdict) {
   if (settings.get('next_after_verdict') && sameSubject(state.current, s)) {
     try {
       const { item } = await api.next({ id: s.id, pkg: s.package, status: 'pending' });
+      // Revealing a subject of another package clears the package filter, so clear its label too.
+      if (item && tree.filter.pkg && item.package !== tree.filter.pkg) await filterPackage(null);
       if (!item) showMessage(`${saved} No pending subject is left.`, 'ok');
       else if (sameSubject(state.current, s) && await openSubject({ id: item.id, package: item.package, branch: item.branch }, { reveal: true })) {
         showMessage(`${saved} Opened the next pending subject, ${item.id}.`, 'ok');
