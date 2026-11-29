@@ -14,10 +14,19 @@ const state = {
   treemap: null,
   refreshing: null,
   busy: false,
+  // Moves between changed blocks run one after another, so a held key cannot overlap file loads.
+  moves: Promise.resolve(),
 };
 
 const tree = new Tree($('view-tree'), { onOpen: (target) => openSubject(target) });
-const diff = new DiffView({ onDirtyChange: updateEditButtons, onSave: () => saveEdits(), onFile: () => writeHash() });
+const diff = new DiffView({
+  onDirtyChange: updateEditButtons,
+  onSave: () => saveEdits(),
+  onFile: () => writeHash(),
+  onGutter: (pane, line) => newLineComment(pane, line),
+  onEditComment: (c) => editLineComment(c),
+  onDeleteComment: (c) => deleteLineComment(c),
+});
 
 function showMessage(text, kind = '') {
   const el = $('message');
@@ -180,6 +189,96 @@ async function sendVerdict(verdict) {
   await refreshAll();
 }
 
+/* Line comments */
+
+/**
+ * Ask for the text of a line comment. Resolves to the text, or `null` for Cancel.
+ *
+ * @param {{title: string, place: string, line: string, text: string}} what
+ */
+function askLineComment({ title, place, line, text }) {
+  const dialog = $('lc-dialog');
+  $('lc-title').textContent = title;
+  $('lc-place').textContent = place;
+  $('lc-line').textContent = line;
+  $('lc-text').value = text;
+  dialog.returnValue = '';
+  dialog.showModal();
+  $('lc-text').focus();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'save' ? $('lc-text').value : null), { once: true });
+  });
+}
+
+const placeOf = (path, side, line) => `${path}, ${side === 'base' ? 'old' : 'new'} side, line ${line}`;
+
+async function writeLineComment(s, body, done) {
+  if (state.busy) return;
+  setBusy(true);
+  try {
+    const res = await api.lineComment({ id: s.id, package: s.package, ...body });
+    if (sameSubject(state.current, s)) {
+      state.current.line_comments = res.line_comments;
+      diff.setLineComments(res.line_comments);
+    }
+    showMessage(done, 'ok');
+  } catch (err) {
+    showMessage(`Cannot save the line comment: ${err.message}`, 'error');
+  } finally {
+    setBusy(false);
+  }
+}
+
+/** Add a line comment at `line` of `pane` ('a' old, 'b' new), or at the cursor line. */
+async function newLineComment(pane, line) {
+  const s = state.current;
+  if (!s || state.busy || $('diff-area').hidden) return;
+  let target;
+  try {
+    target = await diff.commentTarget(pane, line);
+  } catch (err) {
+    showMessage(err.message, 'error');
+    return;
+  }
+  const text = await askLineComment({
+    title: 'New line comment', place: placeOf(target.path, target.side, target.line), line: target.text, text: '',
+  });
+  if (text == null || !sameSubject(state.current, s)) return;
+  await writeLineComment(s, { path: target.path, side: target.side, line: target.line, text }, `Saved the line comment on line ${target.line}.`);
+}
+
+async function editLineComment(c) {
+  const s = state.current;
+  if (!s || state.busy) return;
+  const text = await askLineComment({ title: 'Edit line comment', place: placeOf(c.path, c.side, c.line), line: c.line_text ?? '', text: c.text });
+  if (text == null || !sameSubject(state.current, s)) return;
+  await writeLineComment(s, { comment_id: c.comment_id, text }, `Saved the line comment on line ${c.line}.`);
+}
+
+async function deleteLineComment(c) {
+  const s = state.current;
+  if (!s || state.busy) return;
+  const choice = await ask('Delete the line comment?', `${placeOf(c.path, c.side, c.line)}: ${c.text}`, [
+    ['keep', 'Keep it'],
+    ['delete', 'Delete', 'reject'],
+  ]);
+  if (choice !== 'delete' || !sameSubject(state.current, s)) return;
+  await writeLineComment(s, { comment_id: c.comment_id, text: null }, `Deleted the line comment on line ${c.line}.`);
+}
+
+/* Changed blocks */
+
+const EDGE_MESSAGES = ['This is the first change of the first file.', 'This is the last change of the last file.'];
+
+function goToChange(dir) {
+  state.moves = state.moves.then(async () => {
+    if (!state.current || $('diff-area').hidden) return;
+    if (!(await diff.goToChange(dir))) showMessage(EDGE_MESSAGES[dir > 0 ? 1 : 0]);
+    else if (EDGE_MESSAGES.includes($('message').textContent)) showMessage('');
+  }).catch((err) => showMessage(`Cannot move to the change: ${err.message}`, 'error'));
+  return state.moves;
+}
+
 /** Save every changed file of the subject. Returns `true` on success. */
 async function saveEdits() {
   if (!state.current || state.busy) return false;
@@ -249,7 +348,7 @@ async function refreshCurrent() {
   if (state.current !== old) return;
   state.current = s;
   const key = (x) => JSON.stringify([x.repo, x.base, x.head, (x.files || []).map((f) => (typeof f === 'string' ? f : f.path))]);
-  const strip = ({ review, files, status, edited, ...rest }) => JSON.stringify(rest);
+  const strip = ({ review, files, status, edited, line_comments, ...rest }) => JSON.stringify(rest);
   if (strip(s) !== strip(old)) {
     renderSubject(s);
   } else {
@@ -264,6 +363,7 @@ async function refreshCurrent() {
     }
   } else {
     diff.updateFiles(s.files);
+    diff.setLineComments(s.line_comments);
   }
   updateEditButtons();
 }
@@ -370,6 +470,15 @@ window.addEventListener('beforeunload', (e) => {
 window.addEventListener('hashchange', () => {
   const q = new URLSearchParams(location.hash.slice(1));
   if (q.get('s') && !sameSubject(state.current, { id: q.get('s'), package: q.get('p') || undefined })) openFromHash();
+});
+
+$('prev-change').addEventListener('click', () => goToChange(-1));
+$('next-change').addEventListener('click', () => goToChange(1));
+$('lc-text').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+    e.preventDefault();
+    $('lc-dialog').querySelector('button[value="save"]').click();
+  }
 });
 
 document.addEventListener('keydown', (e) => {

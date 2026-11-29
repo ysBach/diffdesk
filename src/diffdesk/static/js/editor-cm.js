@@ -102,6 +102,97 @@ function trimmedDiff(a, b) {
 
 const REBUILD = ['layout', 'ignoreWhitespace', 'collapse', 'context'];
 
+/* Line comments: block widgets below their lines, and a "+" gutter button on every line. */
+
+const setComments = CM.StateEffect.define();
+const commentField = CM.StateField.define({
+  create: () => CM.Decoration.none,
+  update(deco, tr) {
+    let next = deco.map(tr.changes);
+    for (const e of tr.effects) if (e.is(setComments)) next = e.value;
+    return next;
+  },
+  provide: (field) => CM.EditorView.decorations.from(field),
+});
+
+class CommentWidget extends CM.WidgetType {
+  constructor(item) {
+    super();
+    this.item = item;
+  }
+
+  eq(other) {
+    return other.item.key === this.item.key;
+  }
+
+  toDOM() {
+    const el = this.item.node();
+    if (this.item.shadow) {
+      el.classList.add('lc-shadow');
+      el.setAttribute('aria-hidden', 'true');
+      el.inert = true;
+    }
+    return el;
+  }
+
+  // The buttons in the widget handle their own events.
+  ignoreEvent() {
+    return true;
+  }
+}
+
+class AddMarker extends CM.GutterMarker {
+  toDOM() {
+    const el = document.createElement('span');
+    el.className = 'lc-add';
+    el.textContent = '+';
+    el.title = 'Add a line comment';
+    return el;
+  }
+}
+const addMarker = new AddMarker();
+
+function commentGutter(numbers, onClick) {
+  return CM.gutter({
+    class: 'cm-lc-gutter',
+    // Hunk headers have no line number, so they get no button.
+    lineMarker: (view, line) => (numbers && !numbers[view.state.doc.lineAt(line.from).number - 1] ? null : addMarker),
+    initialSpacer: () => addMarker,
+    domEventHandlers: {
+      mousedown: (view, line, event) => {
+        if (!(event.target instanceof Element && event.target.closest('.lc-add'))) return false;
+        onClick(view.state.doc.lineAt(line.from).number);
+        return true;
+      },
+    },
+  });
+}
+
+/** The line of `to` that matches `line` of `from` (two sides of one MergeView), through the changed chunks. */
+function matchingLine(from, to, line) {
+  const info = CM.getChunks(from);
+  const a = info?.side === 'a';
+  const pos = from.doc.line(line).from;
+  let target = pos;
+  for (const c of info?.chunks || []) {
+    const [start, end, otherStart, otherEnd] = a ? [c.fromA, c.toA, c.fromB, c.toB] : [c.fromB, c.toB, c.fromA, c.toA];
+    if (pos < start) break;
+    if (pos < end) {
+      target = otherStart;
+      break;
+    }
+    target = pos - end + otherEnd;
+  }
+  return to.doc.lineAt(Math.max(0, Math.min(target, to.doc.length))).number;
+}
+
+function commentDecorations(state, items) {
+  return CM.Decoration.set(items
+    .filter((item) => item.line >= 1 && item.line <= state.doc.lines)
+    .map((item) => CM.Decoration.widget({ widget: new CommentWidget(item), block: true, side: 1 })
+      .range(state.doc.line(item.line).to)), true);
+}
+
 /** Keep CRLF when every line break of `text` is CRLF, so the text round-trips unchanged. */
 function lineEnding(text) {
   const crlfOnly = text.includes('\r\n') && !/(^|[^\r])\n/.test(text) && !/\r(?!\n)/.test(text);
@@ -119,12 +210,16 @@ export class Editor {
     this.right = null;
     this.wrap = new CM.Compartment();
     this.theme = new CM.Compartment();
+    // The side ('a' old, 'b' new) that had the focus last; keys act on it.
+    this.pane = 'b';
+    this.comments = [];
   }
 
   show(doc, options) {
     this.destroyViews();
     this.doc = { ...doc };
     this.options = options;
+    this.comments = [];
     this.build();
   }
 
@@ -133,8 +228,11 @@ export class Editor {
     const o = this.options;
     const lang = languageSupport(language);
     const dark = o.theme !== 'light';
-    const common = (numbers) => [
+    const common = (numbers, pane) => [
       CM.lineNumbers(numbers ? { formatNumber: (n) => numbers[n - 1] ?? '' } : {}),
+      commentGutter(numbers, (line) => this.hooks.onGutter(pane, line)),
+      commentField,
+      CM.EditorView.domEventHandlers({ focus: () => { this.pane = pane; } }),
       CM.highlightSpecialChars(),
       CM.drawSelection(),
       CM.highlightActiveLine(),
@@ -163,7 +261,7 @@ export class Editor {
         doc: modified,
         extensions: [
           lineEnding(modified),
-          common(numbersB),
+          common(numbersB, 'b'),
           readOnly ? viewOnly : editable,
           CM.unifiedMergeView({ original, mergeControls: false, highlightChanges: true, gutter: true, collapseUnchanged, diffConfig }),
         ],
@@ -172,8 +270,8 @@ export class Editor {
     } else {
       this.merge = new CM.MergeView({
         parent: this.host,
-        a: { doc: original, extensions: [lineEnding(original), common(numbersA), viewOnly] },
-        b: { doc: modified, extensions: [lineEnding(modified), common(numbersB), readOnly ? viewOnly : editable] },
+        a: { doc: original, extensions: [lineEnding(original), common(numbersA, 'a'), viewOnly] },
+        b: { doc: modified, extensions: [lineEnding(modified), common(numbersB, 'b'), readOnly ? viewOnly : editable] },
         highlightChanges: true,
         gutter: true,
         collapseUnchanged,
@@ -181,6 +279,83 @@ export class Editor {
       });
       this.right = this.merge.b;
     }
+    this.applyComments();
+  }
+
+  /** Show line comments: `[{key, pane, line, node}]`, `node()` builds the element. */
+  setComments(items) {
+    this.comments = items;
+    this.applyComments();
+  }
+
+  /**
+   * MergeView aligns the two sides only where an unchanged range starts. So each comment also gets
+   * a hidden copy on the other side, at the matching line, which keeps the sides aligned.
+   */
+  applyComments() {
+    if (!this.merge) {
+      if (this.view) this.view.dispatch({ effects: setComments.of(commentDecorations(this.view.state, this.comments)) });
+      return;
+    }
+    const views = { a: this.merge.a, b: this.merge.b };
+    const items = { a: [], b: [] };
+    for (const item of this.comments) {
+      const other = item.pane === 'a' ? 'b' : 'a';
+      items[item.pane].push(item);
+      if (item.line >= 1 && item.line <= views[item.pane].state.doc.lines) {
+        const line = matchingLine(views[item.pane].state, views[other].state, item.line);
+        items[other].push({ ...item, key: `shadow\n${item.key}`, line, shadow: true });
+      }
+    }
+    for (const pane of ['a', 'b']) {
+      views[pane].dispatch({ effects: setComments.of(commentDecorations(views[pane].state, items[pane])) });
+    }
+  }
+
+  /** The view that keys act on: the side that had the focus last. */
+  activeView() {
+    return this.pane === 'a' && this.merge ? this.merge.a : this.right;
+  }
+
+  /** `{pane, line}` of the cursor in the active side. */
+  cursor() {
+    const view = this.activeView();
+    if (!view) return null;
+    return { pane: view === this.right ? 'b' : 'a', line: view.state.doc.lineAt(view.state.selection.main.head).number };
+  }
+
+  /**
+   * Move to the next (`dir` 1) or previous (`dir` -1) changed block of this file.
+   * Returns `false` at the last (or first) block. goToNextChunk wraps round, so this checks first.
+   */
+  goToChange(dir) {
+    const view = this.activeView();
+    const info = view && CM.getChunks(view.state);
+    if (!info || !info.chunks.length) return false;
+    const a = info.side === 'a';
+    const head = view.state.selection.main.head;
+    const more = dir > 0
+      ? info.chunks.some((c) => (a ? c.fromA : c.fromB) > head)
+      : info.chunks.some((c) => (a ? c.toA : c.toB) < head);
+    if (!more) return false;
+    return (dir > 0 ? CM.goToNextChunk : CM.goToPreviousChunk)(view);
+  }
+
+  /** Move to the first (`dir` 1) or last (`dir` -1) changed block. Returns `false` if there is none. */
+  goToEdge(dir) {
+    const view = this.activeView();
+    const info = view && CM.getChunks(view.state);
+    if (!info || !info.chunks.length) return false;
+    const chunk = info.chunks[dir > 0 ? 0 : info.chunks.length - 1];
+    const a = info.side === 'a';
+    const from = a ? chunk.fromA : chunk.fromB;
+    const to = Math.min(a ? chunk.toA : chunk.toB, view.state.doc.length);
+    view.dispatch({
+      selection: { anchor: from },
+      userEvent: 'select.byChunk',
+      effects: CM.EditorView.scrollIntoView(CM.EditorSelection.range(to, from)),
+    });
+    return true;
   }
 
   value() {

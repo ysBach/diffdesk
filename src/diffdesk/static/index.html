@@ -78,8 +78,15 @@
         <div id="no-diff" class="no-diff" hidden>This subject has no isolable diff. The old and new code are in the Why text.</div>
 
         <div id="diff-area">
-          <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Files"></div>
+          <div class="diff-head">
+            <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Files"></div>
+            <div class="change-nav" role="group" aria-label="Changed blocks">
+              <button type="button" id="prev-change" title="Previous change ([ or Alt+[ in the editor)">Previous change</button>
+              <button type="button" id="next-change" title="Next change (] or Alt+] in the editor)">Next change</button>
+            </div>
+          </div>
           <div id="file-info" class="file-info"></div>
+          <div id="lc-outside" class="lc-outside"></div>
           <div id="editor" class="editor"></div>
         </div>
 
@@ -112,6 +119,20 @@
       <div class="dialog-foot">
         <button type="button" id="settings-reset">Reset to defaults</button>
         <button type="submit">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="lc-dialog" aria-labelledby="lc-title">
+    <form method="dialog" class="lc-form">
+      <h2 id="lc-title"></h2>
+      <p id="lc-place" class="dim"></p>
+      <pre id="lc-line" class="lc-line"></pre>
+      <textarea id="lc-text" rows="4" required aria-labelledby="lc-title" placeholder="What should change on this line?"></textarea>
+      <small class="dim">Cmd+Enter or Ctrl+Enter saves.</small>
+      <div class="dialog-foot">
+        <button type="submit" value="cancel" formnovalidate>Cancel</button>
+        <button type="submit" value="save" class="save">Save</button>
       </div>
     </form>
   </dialog>

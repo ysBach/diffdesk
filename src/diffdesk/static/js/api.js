@@ -55,4 +55,5 @@ export const api = {
   ),
   review: (body) => post('/api/review', body),
   edit: (body) => post('/api/edit', body),
+  lineComment: (body) => post('/api/line-comment', body),
 };

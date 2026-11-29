@@ -35,6 +35,18 @@ export function ready() {
   return loading;
 }
 
+
+/** First and last line of each changed block on one side; a block with no lines there sits at the line before it. */
+function blocks(changes, pane) {
+  return (changes || []).map((c) => {
+    const [start, end] = pane === 'a'
+      ? [c.originalStartLineNumber, c.originalEndLineNumber]
+      : [c.modifiedStartLineNumber, c.modifiedEndLineNumber];
+    const first = end === 0 ? Math.max(start, 1) : start;
+    return { first, last: end === 0 ? first : end };
+  });
+}
+
 export class Editor {
   constructor(host, hooks) {
     this.monaco = window.monaco;
@@ -44,6 +56,13 @@ export class Editor {
     this.models = null;
     this.listener = null;
     this.doc = null;
+    this.options = null;
+    // The side ('a' old, 'b' new) that had the focus last; keys act on it.
+    this.pane = 'b';
+    this.comments = [];
+    this.zones = { a: [], b: [] };
+    this.diffReady = false;
+    this.waiters = [];
   }
 
   editorOptions(o) {
@@ -61,21 +80,71 @@ export class Editor {
     };
   }
 
+  panes() {
+    return [['a', this.editor.getOriginalEditor()], ['b', this.editor.getModifiedEditor()]];
+  }
+
+  /** `false` for hunk header lines, which have no line number. */
+  canComment(pane, line) {
+    const numbers = pane === 'a' ? this.doc?.numbersA : this.doc?.numbersB;
+    return Boolean(line) && (!numbers || Boolean(numbers[line - 1]));
+  }
+
+  create(options) {
+    const m = this.monaco;
+    this.editor = m.editor.createDiffEditor(this.host, {
+      automaticLayout: true,
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      glyphMargin: true,
+      theme: THEME[options.theme] || 'vs',
+      ...this.editorOptions(options),
+    });
+    this.editor.getModifiedEditor().addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyS, () => this.hooks.onSave());
+    this.editor.onDidUpdateDiff(() => {
+      const changes = this.editor.getLineChanges();
+      // setModel fires this event once before the new diff is computed; that call has no result.
+      if (!changes) return;
+      this.diffReady = true;
+      for (const resolve of this.waiters.splice(0)) resolve(changes);
+    });
+    const T = m.editor.MouseTargetType;
+    const gutter = new Set([T.GUTTER_GLYPH_MARGIN, T.GUTTER_LINE_NUMBERS, T.GUTTER_LINE_DECORATIONS]);
+    for (const [pane, ed] of this.panes()) {
+      const hover = ed.createDecorationsCollection();
+      let hovered = 0;
+      ed.onMouseMove((e) => {
+        const line = gutter.has(e.target.type) ? e.target.position?.lineNumber : 0;
+        const shown = this.canComment(pane, line) ? line : 0;
+        if (shown === hovered) return;
+        hovered = shown;
+        hover.set(shown ? [{
+          range: new m.Range(shown, 1, shown, 1),
+          options: { glyphMarginClassName: 'lc-add-glyph', glyphMarginHoverMessage: { value: 'Add a line comment' } },
+        }] : []);
+      });
+      ed.onMouseLeave(() => {
+        hovered = 0;
+        hover.clear();
+      });
+      ed.onMouseDown((e) => {
+        const line = e.target.position?.lineNumber;
+        if (e.target.type === T.GUTTER_GLYPH_MARGIN && this.canComment(pane, line)) this.hooks.onGutter(pane, line);
+      });
+      ed.onDidFocusEditorText(() => { this.pane = pane; });
+    }
+  }
+
   show(doc, options) {
     const m = this.monaco;
     this.doc = doc;
-    if (!this.editor) {
-      this.editor = m.editor.createDiffEditor(this.host, {
-        automaticLayout: true,
-        minimap: { enabled: false },
-        scrollBeyondLastLine: false,
-        theme: THEME[options.theme] || 'vs',
-        ...this.editorOptions(options),
-      });
-      this.editor.getModifiedEditor().addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyS, () => this.hooks.onSave());
-    } else {
-      this.update(options);
-    }
+    if (!this.editor) this.create(options);
+    else this.update(options);
+    this.options = options;
+    this.clearZones();
+    this.comments = [];
+    this.diffReady = false;
+    for (const resolve of this.waiters.splice(0)) resolve(null);
     const language = LANGUAGE[doc.language] ?? doc.language ?? 'plaintext';
     const old = this.models;
     this.models = {
@@ -98,13 +167,106 @@ export class Editor {
     return this.models ? this.models.modified.getValue() : (this.doc?.modified ?? '');
   }
 
+  /** Show line comments: `[{key, pane, line, node}]`, `node()` builds the element. */
+  setComments(items) {
+    this.comments = items;
+    this.applyComments();
+  }
+
+  clearZones() {
+    if (!this.editor) return;
+    for (const [pane, ed] of this.panes()) {
+      const ids = this.zones[pane];
+      this.zones[pane] = [];
+      if (ids.length) ed.changeViewZones((acc) => ids.forEach((id) => acc.removeZone(id)));
+    }
+  }
+
+  /** Height in px of a comment element at the width of `ed`. */
+  measure(node, ed) {
+    const box = document.createElement('div');
+    box.className = 'lc-measure';
+    box.style.width = `${ed.getLayoutInfo().contentWidth}px`;
+    box.append(node);
+    this.host.append(box);
+    const height = Math.ceil(node.getBoundingClientRect().height);
+    box.remove();
+    return height;
+  }
+
+  applyComments() {
+    if (!this.editor) return;
+    this.clearZones();
+    for (const [pane, ed] of this.panes()) {
+      const items = this.comments.filter((item) => item.pane === pane);
+      if (!items.length) continue;
+      const count = ed.getModel()?.getLineCount() ?? 0;
+      ed.changeViewZones((acc) => {
+        for (const item of items) {
+          if (item.line < 1 || item.line > count) continue;
+          const domNode = item.node();
+          const heightInPx = this.measure(domNode, ed);
+          this.zones[pane].push(acc.addZone({ afterLineNumber: item.line, domNode, heightInPx }));
+        }
+      });
+    }
+  }
+
+  activePane() {
+    return this.options?.layout === 'inline' ? 'b' : this.pane;
+  }
+
+  /** `{pane, line}` of the cursor in the active side. */
+  cursor() {
+    if (!this.editor) return null;
+    const pane = this.activePane();
+    const ed = pane === 'a' ? this.editor.getOriginalEditor() : this.editor.getModifiedEditor();
+    return { pane, line: ed.getPosition()?.lineNumber ?? 1 };
+  }
+
+  /** Changed lines from Monaco's diff, after the diff of the shown models is ready. */
+  lineChanges() {
+    if (!this.editor) return Promise.resolve(null);
+    if (this.diffReady) return Promise.resolve(this.editor.getLineChanges());
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
+  jump(pane, line) {
+    const ed = pane === 'a' ? this.editor.getOriginalEditor() : this.editor.getModifiedEditor();
+    ed.setPosition({ lineNumber: line, column: 1 });
+    ed.revealLineInCenterIfOutsideViewport(line);
+  }
+
+  /** Move to the next (`dir` 1) or previous (`dir` -1) changed block. Resolves `false` at the last (or first). */
+  async goToChange(dir) {
+    const pane = this.activePane();
+    const list = blocks(await this.lineChanges(), pane);
+    if (!this.editor) return false;
+    const line = this.cursor().line;
+    const target = dir > 0 ? list.find((b) => b.first > line) : list.reverse().find((b) => b.last < line);
+    if (!target) return false;
+    this.jump(pane, target.first);
+    return true;
+  }
+
+  /** Move to the first (`dir` 1) or last (`dir` -1) changed block. Resolves `false` if there is none. */
+  async goToEdge(dir) {
+    const pane = this.activePane();
+    const list = blocks(await this.lineChanges(), pane);
+    if (!this.editor || !list.length) return false;
+    this.jump(pane, list[dir > 0 ? 0 : list.length - 1].first);
+    return true;
+  }
+
   update(options) {
     if (!this.editor) return;
+    this.options = options;
     this.editor.updateOptions(this.editorOptions(options));
     this.monaco.editor.setTheme(THEME[options.theme] || 'vs');
   }
 
   destroy() {
+    for (const resolve of this.waiters.splice(0)) resolve(null);
     this.listener?.dispose();
     this.editor?.dispose();
     this.models?.original.dispose();
