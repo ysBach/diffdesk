@@ -20,9 +20,11 @@ from .config import CONFIG_NAME, Config, load_config, toml_string
 from .gitio import GitError, InvalidInput
 from .index import (
     DEFAULT_PACKAGE,
+    LINE_COMMENT_FIELDS,
     STATUSES,
     Index,
     check_name,
+    line_comments_by_subject,
     parse_subject,
     write_atomic,
 )
@@ -456,22 +458,25 @@ def collect_reviews(
         and from the last review record ``verdict``, ``comment`` and ``at``
         (all `None` if there is no record; ``at`` falls back to the
         ``time`` field of old records). Then ``history_count`` (number of
-        review records), ``repo`` and ``head`` of the subject, and ``edits``:
+        review records), ``repo`` and ``head`` of the subject, ``edits``:
         ``[{path, edit_file}]``, where ``path`` is the file path in the
-        repository and ``edit_file`` the absolute path of the saved edit.
+        repository and ``edit_file`` the absolute path of the saved edit, and
+        ``line_comments``: ``[{path, side, line, line_text, commit, text,
+        at}]``, sorted by path, side and line.
 
     Raises
     ------
     InvalidInput
         If a status is not one of ``index.STATUSES``.
     ValueError
-        If ``reviews.json`` is not a JSON list.
+        If ``reviews.json`` or the line comments file is not a JSON list.
     """
     wanted = set(statuses or ())
     unknown = wanted - set(STATUSES)
     if unknown:
         raise InvalidInput(f"Unknown status {sorted(unknown)}; use {list(STATUSES)}")
     snap = Index(config).snapshot()
+    line_comments = line_comments_by_subject(config.line_comments)
     result: list[dict[str, Any]] = []
     for s in snap.subjects:
         status = snap.status[s.key]
@@ -510,6 +515,10 @@ def collect_reviews(
                 "repo": s.repo,
                 "head": s.head,
                 "edits": sorted(edits, key=lambda e: e["path"]),
+                "line_comments": [
+                    {name: c[name] for name in LINE_COMMENT_FIELDS}
+                    for c in line_comments.get(s.key, [])
+                ],
             }
         )
     return result

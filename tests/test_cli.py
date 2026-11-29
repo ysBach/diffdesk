@@ -106,17 +106,19 @@ def test_config_defaults(tmp_path: Path) -> None:
     assert config.title == tmp_path.name
     assert config.subjects == tmp_path.resolve() / "subjects"
     assert config.cache == tmp_path.resolve() / ".diffdesk-cache"
+    assert config.line_comments == tmp_path.resolve() / "line-comments.json"
     assert config.ui == {"theme": "system", "editor": "codemirror"}
     assert config.packages == {}
 
 
 def test_config_values(tmp_path: Path) -> None:
     (tmp_path / "diffdesk.toml").write_text(
-        'title = "T"\n[paths]\nsubjects = "s/x"\nreviews = "r.json"\n'
+        'title = "T"\n[paths]\nsubjects = "s/x"\nreviews = "r.json"\nline_comments = "c/l.json"\n'
         '[packages.a]\ndepends_on = ["b"]\n[ui]\neditor = "monaco"\naccent = "#123456"\n'
     )
     config = load_config(tmp_path)
     assert (config.title, config.subjects.name, config.reviews.name) == ("T", "x", "r.json")
+    assert config.line_comments == tmp_path.resolve() / "c" / "l.json"
     assert config.packages == {"a": ["b"]}
     assert config.ui == {"theme": "system", "editor": "monaco", "accent": "#123456"}
 

@@ -3,7 +3,7 @@
 Only the Python standard library is used. The server binds 127.0.0.1 by
 default, accepts only requests whose ``Host`` header names the bound address,
 checks ``Origin`` and ``Sec-Fetch-Site`` on writes, and writes only to the
-reviews file and the edits folder of the review root.
+reviews file, the line comments file and the edits folder of the review root.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ import hashlib
 import json
 import logging
 import mimetypes
+import re
+import secrets
 import socket
 import threading
 from datetime import datetime
@@ -26,12 +28,16 @@ from . import __version__, gitio
 from .config import Config
 from .gitio import GitError, InvalidInput, Numstat
 from .index import (
+    SIDES,
     STATUSES,
     VERDICT_STATUS,
     Index,
     NotFound,
     Snapshot,
     Subject,
+    count_lines,
+    line_comments_by_subject,
+    read_line_comments,
     read_reviews,
     write_atomic,
 )
@@ -45,6 +51,7 @@ DEFAULT_LIMIT = 200
 DEFAULT_CONTEXT = 3
 IMMUTABLE = "max-age=31536000, immutable"
 REVALIDATE = "no-cache"
+COMMENT_ID = re.compile(r"[0-9a-f]{16}")
 
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -133,6 +140,14 @@ def _param(query: dict[str, list[str]], name: str) -> str:
     return query.get(name, [""])[0]
 
 
+def _statuses(query: dict[str, list[str]]) -> set[str]:
+    statuses = {v for v in _param(query, "status").split(",") if v}
+    unknown = statuses - set(STATUSES)
+    if unknown:
+        raise InvalidInput(f"Unknown status {sorted(unknown)}; use {list(STATUSES)}")
+    return statuses
+
+
 def _counts(subjects: list[Subject], snap: Snapshot) -> dict[str, Any]:
     by_status = dict.fromkeys(STATUSES, 0)
     for s in subjects:
@@ -194,6 +209,7 @@ class DiffdeskServer(ThreadingHTTPServer):
         self.config = config
         self.index = Index(config)
         self.reviews_lock = threading.Lock()
+        self.line_comments_lock = threading.Lock()
         self.edits_lock = threading.Lock()
         self.gzip_cache: dict[Path, tuple[int, int, bytes]] = {}
         bound = self.server_address[1]
@@ -266,10 +282,7 @@ class DiffdeskServer(ThreadingHTTPServer):
         offset = _int_param(query, "offset", 0)
         limit = _int_param(query, "limit", DEFAULT_LIMIT)
         package, branch, repo = (_param(query, k) for k in ("package", "branch", "repo"))
-        statuses = {v for v in _param(query, "status").split(",") if v}
-        unknown = statuses - set(STATUSES)
-        if unknown:
-            raise InvalidInput(f"Unknown status {sorted(unknown)}; use {list(STATUSES)}")
+        statuses = _statuses(query)
         terms = _param(query, "q").lower().split()
         items = [
             s
@@ -324,6 +337,7 @@ class DiffdeskServer(ThreadingHTTPServer):
                 "history_count": snap.history_count.get(s.key, 0),
             },
             files=files,
+            line_comments=line_comments_by_subject(self.config.line_comments).get(s.key, []),
         )
         return data
 
@@ -507,6 +521,115 @@ class DiffdeskServer(ThreadingHTTPServer):
         saved = None if content is None else target.relative_to(root.resolve()).as_posix()
         log.info("edit %s/%s: %s (%s)", s.package, s.id, path, saved or "removed")
         return {"id": s.id, "package": s.package, "path": path, "saved": saved}
+
+    def line_anchor(self, s: Subject, path: str, side: Any, line: Any) -> dict[str, Any]:
+        """Check the place of a new line comment and read that line from git.
+
+        Returns
+        -------
+        dict
+            ``{path, side, line, line_text, commit}``. `commit` is the full
+            commit ID of the side, and `line_text` the text of the line
+            without its line break.
+
+        Raises
+        ------
+        InvalidInput
+            If the subject has no diff, `path` is not a file of the subject,
+            `side` is not ``base`` or ``head``, the file is absent or binary on
+            that side, or `line` is not a line of the file there.
+        """
+        if not s.has_diff:
+            raise InvalidInput(f"Subject {s.id} has no diff, so it has no lines to comment on")
+        counts = None if s.files else self.index.numstat([s]).get(s.key)
+        if path not in _subject_paths(s, counts):
+            raise InvalidInput(f"Path {path!r} is not a file of subject {s.id}")
+        if side not in SIDES:
+            raise InvalidInput(f"'side' must be one of {list(SIDES)}: {side!r}")
+        if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+            raise InvalidInput(f"'line' must be an integer, 1 or more: {line!r}")
+        rev = s.base if side == "base" else s.head
+        [blob] = gitio.read_blobs(s.repo, [(rev, path)])
+        if blob is None:
+            raise InvalidInput(f"{path} does not exist on the {side} side")
+        if b"\0" in blob:
+            raise InvalidInput(f"{path} is a binary file")
+        total = count_lines(blob) or 0
+        if line > total:
+            raise InvalidInput(f"{path} has {total} lines on the {side} side, not {line}")
+        commit = rev
+        if not gitio.HEX_SHA.fullmatch(rev):
+            commit = gitio.resolve(s.repo, [rev], "commit")[rev]
+        if commit is None:
+            raise InvalidInput(f"{rev!r} is not a commit")
+        text = blob.decode("utf-8", errors="replace").split("\n")[line - 1].removesuffix("\r")
+        return {"path": path, "side": side, "line": line, "line_text": text, "commit": commit}
+
+    def save_line_comment(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Add, change or remove one line comment of a subject.
+
+        Without ``comment_id`` the body adds a comment at ``path``, ``side``
+        and ``line``. With ``comment_id`` it replaces the text of that
+        comment, or removes the comment if ``text`` is null.
+
+        Returns
+        -------
+        dict
+            ``{id, package, line_comments}``: every line comment of the
+            subject after the change.
+        """
+        s = self.index.snapshot().find(body.get("id"), body.get("package"))
+        comment_id = body.get("comment_id")
+        if comment_id is not None and (
+            not isinstance(comment_id, str) or not COMMENT_ID.fullmatch(comment_id)
+        ):
+            raise InvalidInput(f"Invalid 'comment_id': {comment_id!r}")
+        if "text" not in body:
+            raise InvalidInput("'text' is required (a string, or null to remove the comment)")
+        text = body["text"]
+        if text is None and comment_id is None:
+            raise InvalidInput("'text' must be a string when 'comment_id' is not given")
+        if text is not None and (not isinstance(text, str) or not text.strip()):
+            raise InvalidInput("'text' must be a string that is not empty")
+        anchor = None
+        if comment_id is None:
+            path = gitio.check_path(body.get("path"))
+            anchor = self.line_anchor(s, path, body.get("side"), body.get("line"))
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        target = self.config.line_comments
+        with self.line_comments_lock:
+            records = read_line_comments(target)
+            if anchor is not None:
+                comment_id = secrets.token_hex(8)
+                record = {"comment_id": comment_id, "id": s.id, "package": s.package}
+                records.append({**record, **anchor, "text": text.strip(), "at": now})
+                action = "added"
+            else:
+                i = next(
+                    (
+                        n
+                        for n, rec in enumerate(records)
+                        if rec.get("comment_id") == comment_id
+                        and (rec.get("package"), rec.get("id")) == s.key
+                    ),
+                    None,
+                )
+                if i is None:
+                    raise NotFound(f"No line comment {comment_id} in subject {s.id}")
+                if text is None:
+                    del records[i]
+                    action = "removed"
+                else:
+                    records[i] = {**records[i], "text": text.strip(), "at": now}
+                    action = "changed"
+            data = json.dumps(records, indent=2, ensure_ascii=False) + "\n"
+            write_atomic(target, data.encode())
+        log.info("line comment %s/%s: %s %s", s.package, s.id, comment_id, action)
+        return {
+            "id": s.id,
+            "package": s.package,
+            "line_comments": line_comments_by_subject(target).get(s.key, []),
+        }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -712,6 +835,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, self.server.add_review(body))
             elif url.path == "/api/edit":
                 self.send_json(HTTPStatus.OK, self.server.save_edit(body))
+            elif url.path == "/api/line-comment":
+                self.send_json(HTTPStatus.OK, self.server.save_line_comment(body))
             else:
                 raise NotFound(f"Unknown endpoint {url.path}")
         except InvalidInput as exc:

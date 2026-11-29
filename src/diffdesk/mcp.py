@@ -210,12 +210,15 @@ TOOLS: list[dict[str, Any]] = [
             "Read the review state of the subjects, in the order of the review tree. "
             "Each item has id, package, title, status (pending, accepted, rejected or "
             "change), the last verdict, comment and time, history_count, repo, head, "
-            "and edits: [{path, edit_file}]. An edit file holds the full new content of "
+            "edits: [{path, edit_file}], and line_comments: [{path, side, line, line_text, "
+            "commit, text, at}]. An edit file holds the full new content of "
             "one file as the person changed it, not a patch: compare it with that file "
-            "at the subject's head commit. To find the work to do, ask for the "
-            "statuses change and rejected. For each request, do what the comment and "
-            "the edits ask, make a new commit and call add_subject for it with a new "
-            "id. Name the old subject id in why. Always give project_dir."
+            "at the subject's head commit. A line comment is about one line of path on "
+            "side base or head, at that commit. If the lines moved, find the line by "
+            "line_text. To find the work to do, ask for the "
+            "statuses change and rejected. For each request, do what the comment, the "
+            "line comments and the edits ask, make a new commit and call add_subject "
+            "for it with a new id. Name the old subject id in why. Always give project_dir."
         ),
         "inputSchema": {
             "type": "object",

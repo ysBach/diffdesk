@@ -6,7 +6,8 @@ import json
 import socket
 from pathlib import Path
 
-from conftest import Client, Repo, bump_mtime
+import pytest
+from conftest import Client, Repo, Response, bump_mtime, commit, write_subject
 
 from diffdesk.server import DiffdeskServer
 
@@ -420,3 +421,96 @@ def test_rejected_request_body_is_not_parsed_as_next_request(
         reply = _raw_exchange(port, head + inner)
         assert reply.count(b"HTTP/1.1 ") == 1, outer
     assert not (root / "reviews.json").exists()
+
+
+def line_comment(client: Client, **body: object) -> Response:
+    return client.request("POST", "/api/line-comment", body)
+
+
+def test_line_comment_add_change_remove(client: Client, root: Path, repo: Repo) -> None:
+    c = repo.commits
+    new = line_comment(client, id="A-12", path="a.py", side="head", line=2, text=" Why 2? ")
+    assert new.status == 200
+    [item] = new.json()["line_comments"]
+    assert set(item) == {"comment_id", "path", "side", "line", "line_text", "commit", "text", "at"}
+    place = (item["path"], item["side"], item["line"], item["line_text"])
+    assert place == ("a.py", "head", 2, "2")
+    assert (item["commit"], item["text"]) == (c[1], "Why 2?")
+    old = line_comment(
+        client, id="A-12", package="alpha", path="a.py", side="base", line=2, text="x"
+    )
+    assert [(i["side"], i["line_text"], i["commit"]) for i in old.json()["line_comments"]] == [
+        ("base", "two", c[0]),
+        ("head", "2", c[1]),
+    ]
+    subject = client.request("GET", "/api/subject?id=A-12").json()
+    assert subject["line_comments"] == old.json()["line_comments"]
+    stored = json.loads((root / "line-comments.json").read_text(encoding="utf-8"))
+    assert [(r["id"], r["package"], r["side"]) for r in stored] == [
+        ("A-12", "alpha", "head"),
+        ("A-12", "alpha", "base"),
+    ]
+
+    cid = item["comment_id"]
+    changed = line_comment(client, id="A-12", comment_id=cid, text="Use two")
+    after = {i["comment_id"]: i for i in changed.json()["line_comments"]}[cid]
+    assert (after["text"], after["line"], after["line_text"]) == ("Use two", 2, "2")
+
+    removed = line_comment(client, id="A-12", comment_id=cid, text=None)
+    assert [i["side"] for i in removed.json()["line_comments"]] == ["base"]
+    assert line_comment(client, id="A-12", comment_id=cid, text=None).status == 404
+    assert client.request("GET", "/api/subject?id=A-3").json()["line_comments"] == []
+
+
+def test_line_comment_keeps_crlf_out_of_line_text(client: Client, root: Path, repo: Repo) -> None:
+    base = repo.commits[-1]
+    head = commit(repo.path, {"w.txt": "first\r\nsecond\r\n"}, "c4")
+    data = {"id": "A-crlf", "title": "CRLF", "repo": str(repo.path), "base": base, "head": head}
+    write_subject(root, "alpha", {**data, "files": ["w.txt"]})
+    res = line_comment(client, id="A-crlf", path="w.txt", side="head", line=2, text="t")
+    assert res.json()["line_comments"][0]["line_text"] == "second"
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ({"id": "A-12", "path": "a.py", "side": "head", "line": 2}, 400),
+        ({"id": "A-12", "path": "a.py", "side": "head", "line": 2, "text": "  "}, 400),
+        ({"id": "A-12", "path": "a.py", "side": "head", "line": 2, "text": None}, 400),
+        ({"id": "A-12", "path": "a.py", "side": "new", "line": 2, "text": "t"}, 400),
+        ({"id": "A-12", "path": "a.py", "side": "head", "line": 0, "text": "t"}, 400),
+        ({"id": "A-12", "path": "a.py", "side": "head", "line": True, "text": "t"}, 400),
+        ({"id": "A-12", "path": "a.py", "side": "head", "line": "2", "text": "t"}, 400),
+        ({"id": "A-12", "path": "a.py", "side": "head", "line": 4, "text": "t"}, 400),
+        ({"id": "A-12", "path": "b.txt", "side": "head", "line": 1, "text": "t"}, 400),
+        ({"id": "A-12", "path": "../a.py", "side": "head", "line": 1, "text": "t"}, 400),
+        ({"id": "A-2", "path": "img.bin", "side": "head", "line": 1, "text": "t"}, 400),
+        ({"id": "A-2", "path": "b.txt", "side": "head", "line": 1, "text": "t"}, 400),
+        ({"id": "A-note", "path": "a.py", "side": "head", "line": 1, "text": "t"}, 400),
+        ({"id": "A-12", "comment_id": "0123456789abcdef", "text": "t"}, 404),
+        ({"id": "A-12", "comment_id": "../x", "text": "t"}, 400),
+        ({"id": "DUP", "path": "a.py", "side": "head", "line": 1, "text": "t"}, 400),
+        ({"id": "nope", "path": "a.py", "side": "head", "line": 1, "text": "t"}, 404),
+    ],
+)
+def test_line_comment_rejects_bad_input(
+    client: Client, root: Path, body: dict[str, object], status: int
+) -> None:
+    res = client.request("POST", "/api/line-comment", body)
+    assert res.status == status, res.json()
+    assert "error" in res.json()
+    assert not (root / "line-comments.json").exists()
+
+
+def test_line_comment_belongs_to_one_subject(client: Client) -> None:
+    res = line_comment(client, id="A-12", path="a.py", side="base", line=1, text="t")
+    cid = res.json()["line_comments"][0]["comment_id"]
+    assert line_comment(client, id="A-3", comment_id=cid, text=None).status == 404
+    assert len(client.request("GET", "/api/subject?id=A-12").json()["line_comments"]) == 1
+
+
+def test_line_comment_origin_check(client: Client, root: Path) -> None:
+    body = {"id": "A-12", "path": "a.py", "side": "head", "line": 1, "text": "t"}
+    res = client.request("POST", "/api/line-comment", body, headers={"Origin": "http://evil.test"})
+    assert res.status == 403
+    assert not (root / "line-comments.json").exists()

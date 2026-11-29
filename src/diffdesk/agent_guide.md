@@ -3,8 +3,9 @@
 diffdesk is a local review desk for commits. For each change, you make a commit
 and write one subject file: the commit range and your reasons. A person reads
 the reasons and the diff in the browser. The person accepts the change, rejects
-it, or asks for a change. The person can also write a comment and edit the new
-version of a file. You read the verdicts and the edits back with one command.
+it, or asks for a change. The person can also write a comment, write line
+comments on single lines of the diff, and edit the new version of a file. You
+read the verdicts, the line comments and the edits back with one command.
 
 ## Steps
 
@@ -43,8 +44,9 @@ current folder), and the other commands stop with an error.
 
        diffdesk reviews REVIEW_ROOT --status change --status rejected
 
-5. For each request, read the comment and the edits. Make a new commit and add
-   a new subject for it. Name the old subject ID in `why`.
+5. For each request, read the comment, the line comments and the edits. Do what
+   they ask. Make a new commit and add a new subject for it. Name the old
+   subject ID in `why`.
 
 ## Write a good `why`
 
@@ -70,6 +72,7 @@ A JSON list with one object for each subject:
 | `history_count` | Number of review records for the subject. |
 | `repo`, `head` | Work tree and new-side commit of the subject. |
 | `edits` | `[{path, edit_file}]`: the file path in the repository and the absolute path of the saved edit. |
+| `line_comments` | `[{path, side, line, line_text, commit, text, at}]`: comments on single lines. See "Line comments". |
 
 Filters: `--status` (repeatable), `--package`, `--id`. `--format text` prints a
 short table for people.
@@ -86,12 +89,36 @@ of that file at the subject's `head`:
 Here `SHA` is the `head` value of the subject, `PATH` is `path`, and
 `EDIT_FILE` is `edit_file`.
 
+## Line comments
+
+A line comment is about one line of one file, on the old side (`side` is
+`base`) or the new side (`side` is `head`) of the diff:
+
+| Field | Meaning |
+| --- | --- |
+| `path` | File path in the repository. |
+| `side` | `base` (old side) or `head` (new side). |
+| `line` | Line number in the file at `commit`, starting at 1. |
+| `line_text` | The text of that line at `commit`, without the line break. |
+| `commit` | Full commit ID of that side. |
+| `text` | The comment. |
+| `at` | Time the comment was written or last changed (ISO 8601). |
+
+To act on a line comment:
+
+1. Open `path` at `line`. If you changed the file after `commit`, the line can
+   have moved: search for `line_text` near `line`.
+2. Do what `text` asks. A comment on a `base` line is about the old code, for
+   example code that the change removed.
+3. Name the line comments that you acted on in `why` of the new subject.
+
 ## Review root
 
     REVIEW_ROOT/
       diffdesk.toml                  settings; marks the folder as the review root
       subjects/<package>/<ID>.json   subjects (written by diffdesk add)
       reviews.json                   verdicts, oldest first (written by the browser)
+      line-comments.json             line comments (written by the browser)
       edits/<package>/<ID>/<path>    edited files (written by the browser)
       .diffdesk-cache/               cache, safe to delete
 

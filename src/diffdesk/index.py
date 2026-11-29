@@ -30,6 +30,9 @@ log = logging.getLogger(__name__)
 ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 STATUSES = ("pending", "accepted", "rejected", "change")
 VERDICT_STATUS = {"accept": "accepted", "reject": "rejected", "change": "change"}
+SIDES = ("base", "head")
+# Fields of a line comment that ``diffdesk reviews`` gives to agents.
+LINE_COMMENT_FIELDS = ("path", "side", "line", "line_text", "commit", "text", "at")
 DEFAULT_PACKAGE = "default"
 NO_REPO_BRANCH = "(no repo)"
 DETACHED_BRANCH = "HEAD"
@@ -633,3 +636,70 @@ def read_reviews(path: Path) -> list[Any]:
     if not isinstance(data, list):
         raise ValueError(f"{path} does not hold a JSON list")
     return data
+
+
+def read_line_comments(path: Path) -> list[dict[str, Any]]:
+    """Return the records in the line comments file (a JSON list).
+
+    Parameters
+    ----------
+    path : Path
+        The line comments file. It need not exist.
+
+    Returns
+    -------
+    list of dict
+        The records, oldest first. Empty if the file does not exist. Values
+        that are not JSON objects are left out.
+
+    Raises
+    ------
+    ValueError
+        If the file is not valid JSON or does not hold a list.
+    """
+    try:
+        data = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return []
+    if not isinstance(data, list):
+        raise ValueError(f"{path} does not hold a JSON list")
+    return [rec for rec in data if isinstance(rec, dict)]
+
+
+def line_comments_by_subject(path: Path) -> dict[Key, list[dict[str, Any]]]:
+    """Return the line comments of each subject.
+
+    Parameters
+    ----------
+    path : Path
+        The line comments file. It need not exist.
+
+    Returns
+    -------
+    dict
+        ``(package, id)`` to a list of ``{comment_id, path, side, line,
+        line_text, commit, text, at}``, sorted by path, side, line and time.
+
+    Raises
+    ------
+    ValueError
+        If the file is not valid JSON or does not hold a list.
+    """
+    out: dict[Key, list[dict[str, Any]]] = {}
+    for rec in read_line_comments(path):
+        key = (rec.get("package"), rec.get("id"))
+        if not all(isinstance(k, str) for k in key):
+            continue
+        item = {"comment_id": rec.get("comment_id")}
+        item.update({name: rec.get(name) for name in LINE_COMMENT_FIELDS})
+        out.setdefault(key, []).append(item)
+    for items in out.values():
+        items.sort(
+            key=lambda c: (
+                str(c["path"]),
+                str(c["side"]),
+                c["line"] if isinstance(c["line"], int) else 0,
+                str(c["at"]),
+            )
+        )
+    return out

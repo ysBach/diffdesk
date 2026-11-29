@@ -258,6 +258,7 @@ def test_reviews_reports_last_verdict_and_edits(
     by_key = {(i["package"], i["id"]): i for i in items}
     a3 = by_key["alpha", "A-3"]
     edit = a3.pop("edits")
+    assert a3.pop("line_comments") == []
     assert a3 == {
         "id": "A-3",
         "package": "alpha",
@@ -319,6 +320,64 @@ def test_reviews_errors(reviewed: Path, capsys: pytest.CaptureFixture[str]) -> N
         collect_reviews(load_config(reviewed), statuses=["done"])
     (reviewed / "reviews.json").write_text("{}", encoding="utf-8")
     assert main(["reviews", str(reviewed)]) == 1
+    assert "does not hold a JSON list" in capsys.readouterr().err
+
+
+def test_reviews_report_line_comments(
+    root: Path, repo: Repo, client: Client, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def post(**body: Any) -> None:
+        assert client.request("POST", "/api/line-comment", body).status == 200
+
+    post(id="A-3", path="a.py", side="head", line=4, text="Say why four")
+    post(id="A-3", path="a.py", side="base", line=2, text="Was this used?")
+    post(id="A-12", path="a.py", side="head", line=1, text="Keep")
+    post(id="A-12", path="a.py", side="head", line=3, text="Drop me")
+    [keep, drop] = client.request("GET", "/api/subject?id=A-12").json()["line_comments"]
+    post(id="A-12", comment_id=keep["comment_id"], text="Keep this line")
+    post(id="A-12", comment_id=drop["comment_id"], text=None)
+
+    by_id = {i["id"]: i for i in reviews_json(root, capsys, "--package", "alpha")}
+    c = repo.commits
+    assert by_id["A-3"]["line_comments"] == [
+        {
+            "path": "a.py",
+            "side": "base",
+            "line": 2,
+            "line_text": "2",
+            "commit": c[1],
+            "text": "Was this used?",
+            "at": by_id["A-3"]["line_comments"][0]["at"],
+        },
+        {
+            "path": "a.py",
+            "side": "head",
+            "line": 4,
+            "line_text": "four",
+            "commit": c[2],
+            "text": "Say why four",
+            "at": by_id["A-3"]["line_comments"][1]["at"],
+        },
+    ]
+    [kept] = by_id["A-12"]["line_comments"]
+    assert (kept["line"], kept["line_text"], kept["text"]) == (1, "one", "Keep this line")
+    assert by_id["A-2"]["line_comments"] == []
+
+
+def test_reviews_read_old_reviews_file(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A reviews.json from diffdesk 0.1 and a root without line comments still load."""
+    records = [
+        {"id": "A-12", "verdict": "reject", "comment": "", "time": "2025-01-01T00:00:00"},
+        {"id": "A-3", "package": "alpha", "verdict": "change", "comment": "x", "at": "t"},
+    ]
+    (root / "reviews.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
+    items = {i["id"]: i for i in reviews_json(root, capsys, "--package", "alpha")}
+    assert (items["A-12"]["status"], items["A-12"]["at"]) == ("rejected", "2025-01-01T00:00:00")
+    assert items["A-3"]["status"] == "change"
+    assert all(i["line_comments"] == [] for i in items.values())
+    assert not (root / "line-comments.json").exists()
+    (root / "line-comments.json").write_text("{}", encoding="utf-8")
+    assert main(["reviews", str(root)]) == 1
     assert "does not hold a JSON list" in capsys.readouterr().err
 
 
