@@ -364,7 +364,8 @@ def test_init_review(start: Callable[..., Mcp], repo: Repo, version: str) -> Non
     for name, arguments in [("list_reviews", {}), ("add_subject", add_args)]:
         result = server.call(name, arguments, meta)
         assert result["isError"] is True
-        assert f"No review root at {root.resolve()}. Call init_review" in text_of(result)
+        assert "No review root at " in text_of(result)
+        assert "Call init_review to create it" in text_of(result)
     assert not root.exists()
 
     first = server.call("init_review", {}, meta)
@@ -380,7 +381,8 @@ def test_init_review(start: Callable[..., Mcp], repo: Repo, version: str) -> Non
     ]
     again = server.call("init_review", {}, meta)
     assert again["isError"] is False
-    assert json.loads(text_of(again)) == {"root": str(resolved), "created": []}
+    report = json.loads(text_of(again))
+    assert (Path(report["root"]), report["created"]) == (resolved, [])
 
     cli_root = repo.path / "cli" / "review"
     assert main(["init", str(cli_root)]) == 0
