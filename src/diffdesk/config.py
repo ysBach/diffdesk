@@ -22,6 +22,7 @@ DEFAULT_PATHS = {
     "subjects": "subjects",
     "reviews": "reviews.json",
     "line_comments": "line-comments.json",
+    "sent": "sent.json",
     "edits": "edits",
     "cache": ".diffdesk-cache",
 }
@@ -42,7 +43,7 @@ class Config:
         Absolute path of the review root.
     title : str
         Title shown in the browser. Default: the name of the root folder.
-    subjects, reviews, line_comments, edits, cache : Path
+    subjects, reviews, line_comments, sent, edits, cache : Path
         Absolute paths inside `root`.
     packages : dict
         Package name to the list of package names it depends on.
@@ -55,6 +56,7 @@ class Config:
     subjects: Path
     reviews: Path
     line_comments: Path
+    sent: Path
     edits: Path
     cache: Path
     packages: dict[str, list[str]]
@@ -312,6 +314,7 @@ def load_config(root: Path) -> Config:
         subjects=paths["subjects"],
         reviews=paths["reviews"],
         line_comments=paths["line_comments"],
+        sent=paths["sent"],
         edits=paths["edits"],
         cache=paths["cache"],
         packages=packages,

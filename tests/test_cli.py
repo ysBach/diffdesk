@@ -148,6 +148,7 @@ def test_config_defaults(tmp_path: Path) -> None:
     assert config.subjects == tmp_path.resolve() / "subjects"
     assert config.cache == tmp_path.resolve() / ".diffdesk-cache"
     assert config.line_comments == tmp_path.resolve() / "line-comments.json"
+    assert config.sent == tmp_path.resolve() / "sent.json"
     assert config.ui == {"theme": "system", "editor": "codemirror"}
     assert config.packages == {}
 

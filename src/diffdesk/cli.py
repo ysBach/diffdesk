@@ -104,9 +104,7 @@ def cmd_add(root: Path, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_reviews(
-    root: Path, statuses: list[str] | None, package: str | None, subject_id: str | None, fmt: str
-) -> int:
+def cmd_reviews(root: Path, args: argparse.Namespace) -> int:
     """Print the review state of the subjects as JSON or as a short table.
 
     Returns
@@ -115,15 +113,20 @@ def cmd_reviews(
         Always 0. Errors raise.
     """
     items = collect_reviews(
-        load_config(root), statuses=statuses, package=package, subject_id=subject_id
+        load_config(root),
+        statuses=args.statuses,
+        package=args.package,
+        subject_id=args.id,
+        waiting=args.waiting,
     )
-    if fmt == "json":
+    if args.format == "json":
         print(json.dumps(items, indent=2))
         return 0
-    rows = [("STATUS", "SUBJECT", "EDITS", "AT", "TITLE")]
+    rows = [("STATUS", "AGENT", "SUBJECT", "EDITS", "AT", "TITLE")]
     rows += [
         (
             item["status"],
+            item["agent_state"] or "-",
             f"{item['package']}/{item['id']}",
             str(len(item["edits"])),
             str(item["at"] or "-"),
@@ -131,10 +134,10 @@ def cmd_reviews(
         )
         for item in items
     ]
-    widths = [max(len(row[col]) for row in rows) for col in range(4)]
+    widths = [max(len(row[col]) for row in rows) for col in range(5)]
     for row in rows:
-        cells = [cell.ljust(w) for cell, w in zip(row[:4], widths, strict=True)]
-        print("  ".join([*cells, row[4]]))
+        cells = [cell.ljust(w) for cell, w in zip(row[:5], widths, strict=True)]
+        print("  ".join([*cells, row[5]]))
     print(f"{len(items)} subjects")
     return 0
 
@@ -228,6 +231,11 @@ def main(argv: list[str] | None = None) -> int:
         choices=STATUSES,
         help="keep only subjects with this status (repeatable)",
     )
+    reviews.add_argument(
+        "--waiting",
+        action="store_true",
+        help="keep only subjects that wait for the agent (agent state waiting or sent)",
+    )
     reviews.add_argument("--package", help="keep only subjects of this package")
     reviews.add_argument("--id", help="keep only subjects with this ID")
     reviews.add_argument(
@@ -291,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "add":
             return cmd_add(root, args)
         if args.command == "reviews":
-            return cmd_reviews(root, args.statuses, args.package, args.id, args.format)
+            return cmd_reviews(root, args)
         return cmd_validate(root)
     except ConfigError as exc:
         print(f"diffdesk: {exc}", file=sys.stderr)

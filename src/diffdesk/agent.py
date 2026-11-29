@@ -19,11 +19,13 @@ from typing import Any
 from . import gitio
 from .config import CONFIG_NAME, Config, load_config, toml_string
 from .gitio import GitError, InvalidInput
+from .handoff import WAITING_STATES, agent_states, read_sent
 from .index import (
     DEFAULT_PACKAGE,
     LINE_COMMENT_FIELDS,
     STATUSES,
     Index,
+    Snapshot,
     check_name,
     line_comments_by_subject,
     parse_subject,
@@ -467,6 +469,8 @@ def collect_reviews(
     statuses: Iterable[str] | None = None,
     package: str | None = None,
     subject_id: str | None = None,
+    waiting: bool = False,
+    snapshot: Snapshot | None = None,
 ) -> list[dict[str, Any]]:
     """Return the review state of each subject, in the order of the browser tree.
 
@@ -481,15 +485,24 @@ def collect_reviews(
         Keep only subjects of this package.
     subject_id : str, optional
         Keep only subjects with this ID (one per package that uses it).
+    waiting : bool, optional
+        Keep only subjects whose agent state is ``waiting`` or ``sent`` (see
+        ``handoff``). Default: `False`.
+    snapshot : Snapshot, optional
+        Snapshot of an index that is already up to date. Default: a new
+        index of `config`.
 
     Returns
     -------
     list of dict
         One dict per subject: ``id``, ``package``, ``title``, ``status``,
-        and from the last review record ``verdict``, ``comment`` and ``at``
-        (all `None` if there is no record; ``at`` falls back to the
-        ``time`` field of old records). Then ``history_count`` (number of
-        review records), ``repo`` and ``head`` of the subject, ``edits``:
+        ``agent_state`` (``waiting``, ``sent``, ``answered`` or `None`), and
+        from the last review record ``verdict``, ``comment`` and ``at`` (all
+        `None` if there is no record; ``at`` falls back to the ``time``
+        field of old records). Then ``history_count`` (number of review
+        records), ``sent_at`` (time of the last copy or run for an agent, or
+        `None`), ``answered_by`` (IDs of the subjects that answer it),
+        ``repo``, ``base`` and ``head`` of the subject, ``edits``:
         ``[{path, edit_file}]``, where ``path`` is the file path in the
         repository and ``edit_file`` the absolute path of the saved edit, and
         ``line_comments``: ``[{path, side, line, line_text, commit, text,
@@ -500,21 +513,25 @@ def collect_reviews(
     InvalidInput
         If a status is not one of ``index.STATUSES``.
     ValueError
-        If ``reviews.json`` or the line comments file is not a JSON list.
+        If ``reviews.json``, the line comments file or the sent file is not a
+        JSON list.
     """
     wanted = set(statuses or ())
     unknown = wanted - set(STATUSES)
     if unknown:
         raise InvalidInput(f"Unknown status {sorted(unknown)}; use {list(STATUSES)}")
-    snap = Index(config).snapshot()
+    snap = snapshot or Index(config).snapshot()
     line_comments = line_comments_by_subject(config.line_comments)
+    states = agent_states(snap, line_comments, read_sent(config.sent))
     result: list[dict[str, Any]] = []
     for s in snap.subjects:
         status = snap.status[s.key]
+        state = states[s.key]
         if (
             (wanted and status not in wanted)
             or (package and s.package != package)
             or (subject_id and s.id != subject_id)
+            or (waiting and state["agent_state"] not in WAITING_STATES)
         ):
             continue
         edits: list[dict[str, str]] = []
@@ -539,11 +556,15 @@ def collect_reviews(
                 "package": s.package,
                 "title": s.title,
                 "status": status,
+                "agent_state": state["agent_state"],
                 "verdict": rec.get("verdict"),
                 "comment": rec.get("comment"),
                 "at": rec.get("at", rec.get("time")),
                 "history_count": snap.history_count.get(s.key, 0),
+                "sent_at": state["sent_at"],
+                "answered_by": state["answered_by"],
                 "repo": s.repo,
+                "base": s.base,
                 "head": s.head,
                 "edits": sorted(edits, key=lambda e: e["path"]),
                 "line_comments": [

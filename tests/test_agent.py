@@ -289,11 +289,15 @@ def test_reviews_reports_last_verdict_and_edits(
         "package": "alpha",
         "title": "Third",
         "status": "change",
+        "agent_state": "waiting",
         "verdict": "change",
         "comment": "rename x",
         "at": "2026-02-01T10:00:00+09:00",
         "history_count": 2,
+        "sent_at": None,
+        "answered_by": [],
         "repo": str(repo.path),
+        "base": repo.commits[1],
         "head": repo.commits[2],
     }
     assert [e["path"] for e in edit] == ["a.py"]
@@ -333,8 +337,8 @@ def test_reviews_filters(
 def test_reviews_text_format(reviewed: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["reviews", str(reviewed), "--format", "text", "--package", "alpha"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0].split() == ["STATUS", "SUBJECT", "EDITS", "AT", "TITLE"]
-    assert ["change", "alpha/A-3", "1", "2026-02-01T10:00:00+09:00", "Third"] in [
+    assert lines[0].split() == ["STATUS", "AGENT", "SUBJECT", "EDITS", "AT", "TITLE"]
+    assert ["change", "waiting", "alpha/A-3", "1", "2026-02-01T10:00:00+09:00", "Third"] in [
         line.split() for line in lines
     ]
     assert lines[-1] == "4 subjects"

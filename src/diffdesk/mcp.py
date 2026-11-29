@@ -240,6 +240,13 @@ TOOLS: list[dict[str, Any]] = [
                     "items": {"type": "string", "enum": list(STATUSES)},
                     "description": "Keep only subjects with one of these statuses. Default: all.",
                 },
+                "waiting": {
+                    "type": "boolean",
+                    "description": (
+                        "true: keep only subjects that wait for you (agent_state waiting "
+                        "or sent). Default: false."
+                    ),
+                },
                 "package": {**_TEXT, "description": "Keep only subjects of this package."},
                 "id": {**_TEXT, "description": "Keep only subjects with this ID."},
             },
@@ -329,6 +336,7 @@ def _list_reviews(root: Path, args: dict[str, Any]) -> list[dict[str, Any]]:
         statuses=args.get("statuses"),
         package=args.get("package"),
         subject_id=args.get("id"),
+        waiting=args.get("waiting", False),
     )
 
 
