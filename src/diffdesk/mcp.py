@@ -104,7 +104,7 @@ TOOLS: list[dict[str, Any]] = [
             "inside a git repository that has a commit, and the root has no subject yet, "
             "it also writes one example subject for the first commit. Existing files are "
             "kept, so it is safe to call again. Returns root and created (the paths that "
-            "this call made)."
+            "this call made). Always give project_dir."
         ),
         "inputSchema": _NO_ARGUMENTS,
         "annotations": {
@@ -124,7 +124,7 @@ TOOLS: list[dict[str, Any]] = [
             "git, checks the subject against the schema and writes "
             "<review root>/subjects/<package>/<id>.json. Returns the file path and the "
             "subject. By default the diff is HEAD^..HEAD. An existing subject is not "
-            "replaced unless force is true."
+            "replaced unless force is true. Always give project_dir."
         ),
         "inputSchema": {
             "type": "object",
@@ -212,7 +212,7 @@ TOOLS: list[dict[str, Any]] = [
             "at the subject's head commit. To find the work to do, ask for the "
             "statuses change and rejected. For each request, do what the comment and "
             "the edits ask, make a new commit and call add_subject for it with a new "
-            "id. Name the old subject id in why."
+            "id. Name the old subject id in why. Always give project_dir."
         ),
         "inputSchema": {
             "type": "object",
@@ -239,7 +239,7 @@ TOOLS: list[dict[str, Any]] = [
             "before the first add_subject call. The guide shows shell commands; these "
             "tools do the same work: 'diffdesk init' is init_review, 'diffdesk add' is "
             "add_subject, 'diffdesk reviews' is list_reviews and 'diffdesk validate' is "
-            "validate_subjects."
+            "validate_subjects. This tool accepts project_dir but does not need it."
         ),
         "inputSchema": _NO_ARGUMENTS,
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
@@ -252,7 +252,7 @@ TOOLS: list[dict[str, Any]] = [
             "and check that no two files hold the same package and ID. Returns root, "
             "files (the number of subject files), problems and warnings. Each problem "
             "starts with the file path relative to the root. Problems do not make "
-            "this call fail."
+            "this call fail. Always give project_dir."
         ),
         "inputSchema": _NO_ARGUMENTS,
         "annotations": {"readOnlyHint": True, "openWorldHint": False},

@@ -425,6 +425,7 @@ def test_project_dir(start: Callable[..., Mcp], repo: Repo, tmp_path: Path, vers
     listed = server.request("tools/list", meta=meta)["result"]["tools"]
     for tool in listed:
         assert "project_dir" in tool["inputSchema"]["properties"], tool["name"]
+        assert "project_dir" in tool["description"], tool["name"]
     project, sub = str(repo.path), str(repo.path / "src" / "deep")
     (repo.path / "src" / "deep").mkdir(parents=True)
 

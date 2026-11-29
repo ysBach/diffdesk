@@ -280,7 +280,8 @@ def test_commands_find_the_root_from_a_subfolder(
 
     monkeypatch.chdir(project / "src" / "deep")
     assert main(["init"]) == 0
-    assert f"nothing to create in {root}" in capsys.readouterr().out
+    assert "nothing to create in " in capsys.readouterr().out
+    assert sorted(path.name for path in root.iterdir()) == ["diffdesk.toml", "edits", "subjects"]
     assert main(["add", "--id", "S-1", "--title", "t", "--package", "p"]) == 0
     assert (root / "subjects" / "p" / "S-1.json").is_file()
     assert main(["validate"]) == 0
