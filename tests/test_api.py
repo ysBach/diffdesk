@@ -514,3 +514,31 @@ def test_line_comment_origin_check(client: Client, root: Path) -> None:
     res = client.request("POST", "/api/line-comment", body, headers={"Origin": "http://evil.test"})
     assert res.status == 403
     assert not (root / "line-comments.json").exists()
+
+
+def next_id(client: Client, query: str) -> tuple[str, str] | None:
+    res = client.request("GET", f"/api/next?{query}")
+    assert res.status == 200, res.json()
+    item = res.json()["item"]
+    return None if item is None else (item["package"], item["id"])
+
+
+def test_next_subject_in_tree_order(client: Client) -> None:
+    assert next_id(client, "id=A-12&package=alpha&status=pending") == ("alpha", "A-3")
+    assert next_id(client, "id=A-12&package=alpha&dir=previous") == ("alpha", "A-note")
+    assert next_id(client, "id=DUP&package=gamma") == ("alpha", "A-note")
+    assert next_id(client, "") == ("alpha", "A-note")
+    assert next_id(client, "dir=previous") == ("gamma", "DUP")
+    client.request("POST", "/api/review", {"id": "A-3", "verdict": "accept"})
+    assert next_id(client, "id=A-12&package=alpha&status=pending") == ("alpha", "A-2")
+    assert next_id(client, "id=A-2&package=alpha&status=accepted") == ("alpha", "A-3")
+    assert next_id(client, "id=A-3&package=alpha&status=accepted") is None
+    item = client.request("GET", "/api/next?id=A-12").json()["item"]
+    assert set(item) == LIGHT_KEYS
+
+
+@pytest.mark.parametrize(
+    ("query", "status"), [("dir=up", 400), ("status=done", 400), ("id=DUP", 400), ("id=x", 404)]
+)
+def test_next_subject_errors(client: Client, query: str, status: int) -> None:
+    assert client.request("GET", f"/api/next?{query}").status == status

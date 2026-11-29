@@ -341,6 +341,29 @@ class DiffdeskServer(ThreadingHTTPServer):
         )
         return data
 
+    def next_subject(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Return ``GET /api/next``: the next subject in tree order with one of the statuses.
+
+        The search starts after (or, for ``dir=previous``, before) the subject
+        named by ``id`` and ``package``, goes round at the end of the tree,
+        and never returns that subject itself. Without ``id`` it starts at the
+        first (or last) subject.
+        """
+        snap = self.index.snapshot()
+        statuses = _statuses(query)
+        direction = _param(query, "dir") or "next"
+        if direction not in ("next", "previous"):
+            raise InvalidInput(f"'dir' must be 'next' or 'previous': {direction!r}")
+        order = snap.subjects if direction == "next" else snap.subjects[::-1]
+        if _param(query, "id"):
+            key = snap.find(_param(query, "id"), _param(query, "package")).key
+            i = next(n for n, s in enumerate(order) if s.key == key)
+            order = order[i + 1 :] + order[:i]
+        for s in order:
+            if not statuses or snap.status[s.key] in statuses:
+                return {"item": self.light(s, snap, self.index.numstat([s]).get(s.key))}
+        return {"item": None}
+
     def flow(self) -> dict[str, Any]:
         """Return ``GET /api/flow``: package nodes and ``[package, dependency]`` edges."""
         snap = self.index.snapshot()
@@ -783,6 +806,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, srv.flow())
             elif url.path == "/api/treemap":
                 self.send_json(HTTPStatus.OK, srv.treemap(query))
+            elif url.path == "/api/next":
+                self.send_json(HTTPStatus.OK, srv.next_subject(query))
             elif url.path == "/api/diff":
                 s, path, mode, context, ignore_space, immutable, etag = srv.diff_request(query)
                 cache = IMMUTABLE if immutable else REVALIDATE
