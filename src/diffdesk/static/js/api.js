@@ -1,6 +1,34 @@
 // Client for the diffdesk HTTP API v1.
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(message, status = 0) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// When Run agent is on, every POST needs the token that `diffdesk serve` put in the fragment of
+// the page link (#token=...). Keep it for this tab and remove it from the address bar.
+const TOKEN_KEY = 'diffdesk.token';
+let token = null;
+{
+  const q = new URLSearchParams(location.hash.slice(1));
+  token = q.get('token');
+  if (token) {
+    q.delete('token');
+    const rest = q.toString();
+    history.replaceState(null, '', rest ? `#${rest}` : location.pathname + location.search);
+  }
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else token = sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    // Storage blocked: the token lasts until the page closes.
+  }
+}
+
+/** Whether this tab has the token of `diffdesk serve`. */
+export const hasToken = () => Boolean(token);
 
 function query(params) {
   const q = new URLSearchParams();
@@ -20,7 +48,7 @@ async function request(url, options = {}) {
     throw new ApiError('The server does not answer. Is diffdesk still running?');
   }
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(data?.error || `The server answered HTTP ${res.status}.`);
+  if (!res.ok) throw new ApiError(data?.error || `The server answered HTTP ${res.status}.`, res.status);
   return data;
 }
 
@@ -28,11 +56,9 @@ async function request(url, options = {}) {
 const fresh = { cache: 'no-cache' };
 
 function post(url, body) {
-  return request(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['X-Diffdesk-Token'] = token;
+  return request(url, { method: 'POST', headers, body: JSON.stringify(body) });
 }
 
 export const api = {
@@ -58,11 +84,14 @@ export const api = {
   review: (body) => post('/api/review', body),
   edit: (body) => post('/api/edit', body),
   lineComment: (body) => post('/api/line-comment', body),
-  /** `{text, subjects}` for one subject, or for every subject that waits for the agent when `id` is null. */
+  /**
+   * `{text, subjects, state, repo}` for one subject, or for every subject that waits for the agent
+   * when `id` is null. `state` must go back with `sent`.
+   */
   prompt: (id, pkg) => request(`/api/prompt${query({ id, package: pkg })}`, fresh),
-  /** Mark `subjects` ([{id, package}]) as sent to an agent. */
-  sent: (subjects) => post('/api/sent', { subjects }),
+  /** Mark `subjects` ([{id, package}]) as sent; `state` is from `prompt`. HTTP 409: the review changed. */
+  sent: (subjects, state) => post('/api/sent', { subjects, state }),
   agentRuns: () => request('/api/agent-run', fresh),
-  /** Start the agent command for `subjects`, or for every waiting subject when `subjects` is null. */
-  agentRun: (subjects) => post('/api/agent-run', subjects ? { subjects } : {}),
+  /** Start the agent command for `subjects` ([{id, package}]). */
+  agentRun: (subjects) => post('/api/agent-run', { subjects }),
 };

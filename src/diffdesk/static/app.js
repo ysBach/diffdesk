@@ -1,4 +1,4 @@
-import { api } from './js/api.js';
+import { api, hasToken } from './js/api.js';
 import { $, h, reviewedOf, timeEl } from './js/dom.js';
 import * as settings from './js/settings.js';
 import { Tree } from './js/tree.js';
@@ -63,8 +63,11 @@ function renderMeta() {
   $('copy-waiting').disabled = !waiting;
   $('run-waiting').hidden = !m.agent_run;
   $('run-waiting').disabled = !waiting;
-  $('btn-run').hidden = !m.agent_run;
   $('handoff-note').textContent = m.agent_run ? NOTE_RUN : NOTE;
+  if (m.agent_run && !hasToken()) {
+    showTop('Saving needs the page link that diffdesk serve printed (with #token=). Open the page with that link.', 'error');
+  }
+  updateHandoffButtons();
 }
 
 async function refreshMeta() {
@@ -251,7 +254,7 @@ function showCopyBox(text) {
  * @param {{id: string, package: string} | null} target
  * @param {(text: string, kind?: string) => void} report Where to show the result.
  */
-async function copyForAgent(target, report) {
+async function copyForAgent(target, report, retried = false) {
   let res;
   try {
     res = await api.prompt(target?.id, target?.package);
@@ -276,8 +279,14 @@ async function copyForAgent(target, report) {
     return;
   }
   try {
-    await api.sent(res.subjects);
+    await api.sent(res.subjects, res.state);
   } catch (err) {
+    if (err.status === 409 && !retried) {
+      // The review changed after the prompt was made: make it again from the new review.
+      report('The review changed after the copy. Making the prompt again.');
+      await copyForAgent(target, report, true);
+      return;
+    }
     report(`Cannot mark ${names} as sent: ${err.message}`, 'error');
     return;
   }
@@ -285,16 +294,53 @@ async function copyForAgent(target, report) {
   await refreshAll();
 }
 
+const waitsForAgent = (s) => s?.agent_state === 'waiting' || s?.agent_state === 'sent';
+
 function copyCurrent() {
   const s = state.current;
-  if (s) copyForAgent({ id: s.id, package: s.package }, showMessage);
+  if (!s) return;
+  if (!waitsForAgent(s)) showMessage(`${s.id} does not wait for the agent, so there is nothing to copy.`);
+  else copyForAgent({ id: s.id, package: s.package }, showMessage);
 }
 
-/** Start the agent command for one subject, or for every waiting subject for `target` null. */
+/** Show Copy for agent and Run agent only for a subject that waits for the agent. */
+function updateHandoffButtons() {
+  const waits = waitsForAgent(state.current);
+  $('btn-copy').hidden = !waits;
+  $('btn-run').hidden = !waits || !state.meta?.agent_run;
+}
+
+/**
+ * Start the agent command for one subject, or for every waiting subject for `target` null,
+ * after the person confirms the folder and the command.
+ */
 async function runAgent(target, report) {
+  let res;
+  let command;
+  try {
+    [res, { command }] = await Promise.all([api.prompt(target?.id, target?.package), api.agentRuns()]);
+  } catch (err) {
+    report(`Cannot start the agent: ${err.message}`, 'error');
+    return;
+  }
+  if (!res.subjects.length) {
+    report('No subject waits for the agent.');
+    return;
+  }
+  const names = res.subjects.map((s) => `${s.package}/${s.id}`).join(', ');
+  const choice = await ask('Run the agent?', [
+    `Folder: ${res.repo ?? 'none (the subjects are not in the top folder of one git work tree)'}`,
+    `Command: ${command}`,
+    `Subjects: ${names}`,
+    'The agent gets the same text as Copy for agent on its standard input.',
+  ].join('\n'), [
+    ['cancel', 'Cancel'],
+    ['run', 'Run agent', 'save'],
+  ]);
+  if (choice !== 'run') return;
   let run;
   try {
-    run = await api.agentRun(target ? [{ id: target.id, package: target.package }] : null);
+    run = await api.agentRun(res.subjects);
   } catch (err) {
     report(`Cannot start the agent: ${err.message}`, 'error');
     return;
@@ -457,6 +503,7 @@ async function discardEdit() {
 }
 
 function updateEditButtons() {
+  updateHandoffButtons();
   const save = $('btn-save');
   const discard = $('btn-discard');
   if (!state.current) return;
