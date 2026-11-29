@@ -93,11 +93,11 @@ For an agent without MCP, add this line to its instruction file (`AGENTS.md`,
 For every change you commit, follow the steps that `diffdesk guide` prints.
 ```
 
-Setup for each tool. "Tested" means a test with diffdesk 0.1.0 and an MCP entry
-written by hand, before `diffdesk setup` existed:
+Setup for each tool. "Tested" means a test run, described in
+[Tested with](#tested-with):
 
-- [Claude Code](https://github.com/ysBach/diffdesk/blob/main/docs/setup.md#claude-code): tested 2026-11-26
-- [Codex CLI](https://github.com/ysBach/diffdesk/blob/main/docs/setup.md#codex-cli): tested 2026-11-25
+- [Claude Code](https://github.com/ysBach/diffdesk/blob/main/docs/setup.md#claude-code): tested 2026-11-29 with `diffdesk setup`
+- [Codex CLI](https://github.com/ysBach/diffdesk/blob/main/docs/setup.md#codex-cli): tested 2026-11-29 with `diffdesk setup`
 - [Gemini CLI](https://github.com/ysBach/diffdesk/blob/main/docs/setup.md#gemini-cli): set up per docs, not run
 - [Cursor](https://github.com/ysBach/diffdesk/blob/main/docs/setup.md#cursor): set up per docs, not run
 - [opencode](https://github.com/ysBach/diffdesk/blob/main/docs/setup.md#opencode): MCP connection tested 2026-11-25, model runs not completed
@@ -107,18 +107,29 @@ written by hand, before `diffdesk setup` existed:
 
 ## Tested with
 
-The tests on 2026-11-25 and 2026-11-26 used diffdesk 0.1.0 and a small git
-repository with one bug and one failing test. Round 1: the agent fixed the bug,
-made a commit and wrote a subject.
-Then a person asked for a change, with a comment and an edit of the fixed file.
-Round 2: the agent read the review, made a new commit and wrote a new subject.
+On 2026-11-29, each tool worked in a small git repository with one bug and one
+failing test. The code was diffdesk 0.2.0 at commit c307a37, before the version
+number change. Only `diffdesk setup <tool>` wrote the tool config. The one-time
+step of the person (approve the server in Claude Code, trust the project in
+Codex) was simulated.
 
-| Tool | Version | Model | MCP result | CLI result |
+1. Round 1 prompt: "Fix the failing test. use diffdesk."
+2. A person gave the verdict "change", with a comment and one line comment.
+3. Round 2 prompt: "use diffdesk".
+
+| Tool | Version | Model | Setup | Result |
 | --- | --- | --- | --- | --- |
-| Claude Code | 2.1.308 | claude-opus-5-5 | Round 1 and round 2 passed (MCP revision 2026-07-28). | Round 1 passed (`diffdesk add`). |
-| Codex CLI | 0.162.1 | gpt-6-luna | Round 1 and round 2 passed (MCP revision 2025-06-18). | Round 1 passed (`diffdesk guide`, then `diffdesk add`). |
-| A Gemini model through shell commands (not Gemini CLI) | - | not recorded | Not run. | Round 1 and round 2 passed. |
-| opencode | 1.19.4 | none | The server connected (MCP revision 2025-11-25). Model runs did not finish because of model service errors. | Not run. |
+| Claude Code | 2.1.308 | claude-opus-5-5 | `diffdesk setup claude-code` | Both rounds passed. The agent read the skill, then used the MCP tools (MCP revision 2026-07-28). |
+| Codex CLI | 0.162.1 | gpt-6-luna | `diffdesk setup codex` | Both rounds passed with the MCP tools (MCP revision 2025-06-18). |
+| Claude Code, MCP only | 2.1.308 | claude-opus-5-5 | `diffdesk setup vscode`, then the skill file and the review folder removed | Both rounds passed. Claude Code connected with the VS Code entry in `.mcp.json`, and the agent called `init_review`. |
+
+Older tests with diffdesk 0.1.0 on 2026-11-25, in the same kind of repository.
+Between the rounds, a person wrote a comment and an edit of the fixed file.
+
+| Tool | Version | Model | Result |
+| --- | --- | --- | --- |
+| A Gemini model through shell commands (not Gemini CLI) | - | not recorded | Both rounds passed with `diffdesk` commands, without MCP. |
+| opencode | 1.19.4 | none | The MCP server connected (MCP revision 2025-11-25). Model runs did not finish because of model service errors. |
 
 ## License
 

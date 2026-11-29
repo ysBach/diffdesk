@@ -89,15 +89,15 @@ setup changes existing files and the entry for each tool are in
 
 The sections below also show how to connect each tool by hand. They follow the
 documentation of each tool (read in November 2026). The label under each tool
-name says whether the setup was run with diffdesk. "Tested" means a test with
-diffdesk 0.1.0 and an MCP entry written by hand, before `diffdesk setup`
-existed. The test method and results are in the README, under
-[Tested with](../README.md#tested-with).
+name says whether the setup was run with diffdesk. The tests of 2026-11-29 used
+`diffdesk setup` and diffdesk 0.2.0. The tests of 2026-11-25 used diffdesk 0.1.0
+and an MCP entry written by hand. The test method and results are in the
+README, under [Tested with](../README.md#tested-with).
 
 ## Claude Code
 
-Label: MCP server tested 2026-11-26 with diffdesk 0.1.0, Claude Code 2.1.308,
-claude-opus-5-5. `diffdesk setup` not run.
+Label: tested 2026-11-29 with `diffdesk setup`, Claude Code 2.1.308,
+claude-opus-5-5.
 
 ```bash
 diffdesk setup claude-code
@@ -126,8 +126,7 @@ write that file yourself:
 
 ## Codex CLI
 
-Label: MCP server tested 2026-11-25 with diffdesk 0.1.0, Codex CLI 0.162.1,
-gpt-6-luna. `diffdesk setup` not run.
+Label: tested 2026-11-29 with `diffdesk setup`, Codex CLI 0.162.1, gpt-6-luna.
 
 ```bash
 diffdesk setup codex
@@ -251,6 +250,8 @@ This writes `.mcp.json` at the root of the workspace and
 `.github/skills/diffdesk/SKILL.md`. setup knows no other step for VS Code.
 Claude Code reads the same `.mcp.json`. If you set up both tools in one run, the
 first tool on the command line writes the entry, and the second leaves it alone.
+In the test of 2026-11-29, Claude Code connected with the entry that
+`diffdesk setup vscode` writes.
 
 By hand, add this to `.mcp.json` at the root of the workspace (or
 `~/.copilot/mcp-config.json` for every workspace):
