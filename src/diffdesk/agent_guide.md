@@ -9,10 +9,12 @@ version of a file. You read the verdicts and the edits back with one command.
 ## Steps
 
 `REVIEW_ROOT` is optional. Without it, diffdesk uses `$DIFFDESK_ROOT`. Else it
-checks the current folder and then each parent folder: a folder with
+checks the current folder and each parent folder up to the top folder of the
+git work tree (outside git, only the current folder): a folder with
 `diffdesk.toml` is the root, else its `review` subfolder is the root if that
-holds `diffdesk.toml`. The first match wins. If none is found, `diffdesk init`
-creates `./review`, and the other commands use the current folder.
+holds `diffdesk.toml`. The nearest match wins. If none is found, `diffdesk init`
+creates `review` in the top folder of the git work tree (outside git, in the
+current folder), and the other commands stop with an error.
 
 1. Make one commit for each change. Do not put unrelated changes in one commit.
 

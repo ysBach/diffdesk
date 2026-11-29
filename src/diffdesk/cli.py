@@ -11,12 +11,19 @@ from pathlib import Path
 
 from . import __version__
 from .agent import GUIDE_PATH, collect_reviews, create_subject, init_root, validate_subjects
-from .config import ConfigError, load_config, resolve_root
+from .config import (
+    DEFAULT_ROOT_NAME,
+    ConfigError,
+    RootNotFound,
+    load_config,
+    project_folder,
+    resolve_root,
+)
 from .gitio import GitError, InvalidInput
 from .index import STATUSES
 from .mcp import serve_stdio
 from .server import DiffdeskServer
-from .setup_tools import SETUP_TOOLS, project_folder, run_setup
+from .setup_tools import SETUP_TOOLS, run_setup
 
 log = logging.getLogger(__name__)
 
@@ -167,10 +174,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-v", "--verbose", action="store_true", help="log every request")
     sub = parser.add_subparsers(dest="command", required=True)
     found = (
-        "$DIFFDESK_ROOT, else the nearest folder at or above the current folder "
-        "that holds diffdesk.toml or review/diffdesk.toml"
+        "$DIFFDESK_ROOT, else the nearest folder from the current folder up to the top "
+        "of its git work tree that holds diffdesk.toml or review/diffdesk.toml"
     )
-    root_help = f"review root (default: {found}, else the current folder)"
+    root_help = f"review root (default: {found})"
     root_arg = argparse.ArgumentParser(add_help=False)
     root_arg.add_argument("root", nargs="?", help=root_help)
     serve = sub.add_parser(
@@ -180,7 +187,9 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=8765, help="port (default: 8765; 0: any)")
     serve.add_argument("--open", action="store_true", help="open the page in the browser")
     init = sub.add_parser("init", help="create a review root")
-    init.add_argument("root", nargs="?", help=f"review root (default: {found}, else ./review)")
+    init.add_argument(
+        "root", nargs="?", help=f"review root (default: {found}, else PROJECT/review)"
+    )
     sub.add_parser("validate", parents=[root_arg], help="check every subject file")
 
     add = sub.add_parser("add", parents=[root_arg], help="write a subject file for a git commit")
@@ -254,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         return serve_stdio(args.root)
     try:
         if args.command == "setup":
-            project = project_folder(args.project, Path.cwd())
+            project = Path(args.project) if args.project else project_folder(Path.cwd())
             return run_setup(args.tools, project, dry_run=args.dry_run)
         root = resolve_root(args.root, Path.cwd(), create=args.command == "init")
         if args.command == "serve":
@@ -269,6 +278,10 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"diffdesk: {exc}", file=sys.stderr)
         return 2
+    except RootNotFound as exc:
+        hint = f"Run 'diffdesk init' to create {exc.project / DEFAULT_ROOT_NAME}."
+        print(f"diffdesk: {exc}. {hint}", file=sys.stderr)
+        return 1
     except (InvalidInput, GitError, OSError, ValueError) as exc:
         print(f"diffdesk: {exc}", file=sys.stderr)
         return 1

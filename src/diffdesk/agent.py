@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import gitio
-from .config import CONFIG_NAME, Config, load_config
+from .config import CONFIG_NAME, Config, load_config, toml_string
 from .gitio import GitError, InvalidInput
 from .index import (
     DEFAULT_PACKAGE,
@@ -246,7 +246,7 @@ def init_root(root: Path) -> list[Path]:
     config_path = root / CONFIG_NAME
     if not config_path.exists():
         config_path.write_text(
-            CONFIG_TEMPLATE.format(title=json.dumps(root.resolve().name)), encoding="utf-8"
+            CONFIG_TEMPLATE.format(title=toml_string(root.resolve().name)), encoding="utf-8"
         )
         created.append(config_path)
     config = load_config(root)

@@ -34,7 +34,7 @@ from .agent import (
     schema_errors,
     validate_subjects,
 )
-from .config import CONFIG_NAME, DEFAULT_PATHS, load_config, resolve_root
+from .config import DEFAULT_ROOT_NAME, RootNotFound, is_root, load_config, resolve_root
 from .gitio import GitError, InvalidInput
 from .index import STATUSES
 
@@ -68,7 +68,8 @@ INSTRUCTIONS = (
     "a person reviews it, and you read the verdicts back. Always pass project_dir, "
     "the absolute path of your project folder, to every tool: diffdesk finds the "
     "review root from there. If there is no review root, call init_review first; it "
-    "creates the folder review in project_dir. Call get_agent_guide once before "
+    "creates the folder review in the top folder of the git work tree that holds "
+    "project_dir, else in project_dir. Call get_agent_guide once before "
     "your first add_subject call. After each commit, call add_subject. "
     "Later, call list_reviews to read the verdicts, comments and edits. For each "
     "subject with status change or rejected, do what the comment and the edits ask, "
@@ -81,10 +82,10 @@ _PROJECT_DIR = {
     **_TEXT,
     "description": (
         "Absolute path of your project folder. Always give it. diffdesk checks this "
-        "folder and then each parent folder: a folder with diffdesk.toml is the review "
-        "root, else its review subfolder if that holds diffdesk.toml. The server option "
-        "--root and the variable DIFFDESK_ROOT come first. Default: the folder in which "
-        "the server started."
+        "folder and each parent folder up to the top folder of its git work tree: a "
+        "folder with diffdesk.toml is the review root, else its review subfolder if that "
+        "holds diffdesk.toml. The server option --root and the variable DIFFDESK_ROOT "
+        "come first. Default: the folder in which the server started."
     ),
 }
 _NO_ARGUMENTS = {
@@ -100,7 +101,9 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Create the review root, as 'diffdesk init' does: diffdesk.toml, the "
             "subjects folder and the edits folder. If no review root is found from "
-            "project_dir, the new root is the folder review in project_dir. If the root is "
+            "project_dir, the new root is the folder review in the top folder of the git "
+            "work tree that holds project_dir, else in project_dir; never in the home "
+            "folder or a filesystem root. If the root is "
             "inside a git repository that has a commit, and the root has no subject yet, "
             "it also writes one example subject for the first commit. Existing files are "
             "kept, so it is safe to call again. Returns root and created (the paths that "
@@ -239,7 +242,7 @@ TOOLS: list[dict[str, Any]] = [
             "before the first add_subject call. The guide shows shell commands; these "
             "tools do the same work: 'diffdesk init' is init_review, 'diffdesk add' is "
             "add_subject, 'diffdesk reviews' is list_reviews and 'diffdesk validate' is "
-            "validate_subjects. This tool accepts project_dir but does not need it."
+            "validate_subjects. This tool ignores project_dir."
         ),
         "inputSchema": _NO_ARGUMENTS,
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
@@ -263,26 +266,18 @@ MODERN_METHODS = ("server/discover", "tools/list", "tools/call", "prompts/list",
 
 
 def _require_root(root: Path) -> None:
-    """Raise if `root` is not a review root yet.
-
-    A review root is a folder with ``diffdesk.toml`` or a subjects folder,
-    as ``init_root`` creates them. A folder with neither is not set up yet,
-    for example the project folder in which a client starts the server.
+    """Raise if `root`, given with ``--root`` or ``DIFFDESK_ROOT``, is not a review root yet.
 
     Raises
     ------
     FileNotFoundError
-        If `root` is not a review root. The message tells the agent to call
-        ``init_review``.
+        If `root` is not a review root (see ``config.is_root``). The message
+        tells the agent to call ``init_review``.
     """
-    if root.is_dir() and (
-        (root / CONFIG_NAME).is_file() or (root / DEFAULT_PATHS["subjects"]).is_dir()
-    ):
-        return
-    raise FileNotFoundError(
-        f"No review root at {root}. Call init_review with the same project_dir to "
-        "create one, then call this tool again."
-    )
+    if not is_root(root):
+        raise FileNotFoundError(
+            f"No review root at {root}. Call init_review to create it, then call this tool again."
+        )
 
 
 def _init_review(root: Path, args: dict[str, Any]) -> dict[str, Any]:
@@ -329,7 +324,9 @@ def _validate_subjects(root: Path, args: dict[str, Any]) -> dict[str, Any]:
 
 # Tools that create the review root if no root is found.
 CREATES_ROOT = frozenset({"init_review"})
-HANDLERS: dict[str, Callable[[Path, dict[str, Any]], Any]] = {
+# Tools that do not use a review root, and ignore project_dir.
+NO_ROOT = frozenset({"get_agent_guide"})
+HANDLERS: dict[str, Callable[[Any, dict[str, Any]], Any]] = {
     "init_review": _init_review,
     "add_subject": _add_subject,
     "list_reviews": _list_reviews,
@@ -636,7 +633,15 @@ class McpServer:
         if errors:
             return _tool_result("; ".join(errors), is_error=True)
         try:
-            value = HANDLERS[name](self._root(name, args), args)
+            root = None if name in NO_ROOT else self._root(name, args)
+            value = HANDLERS[name](root, args)
+        except RootNotFound as exc:
+            log.info("tool %s failed: %s", name, exc)
+            hint = (
+                f"Call init_review with the same project_dir to create "
+                f"{exc.project / DEFAULT_ROOT_NAME}, then call this tool again."
+            )
+            return _tool_result(f"{exc}. {hint}", is_error=True)
         except (InvalidInput, GitError, OSError, ValueError) as exc:
             log.info("tool %s failed: %s", name, exc)
             return _tool_result(str(exc), is_error=True)

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Repo
+from conftest import Repo, write_subject
 
 from diffdesk.agent import GUIDE_PATH
 from diffdesk.cli import main
@@ -365,7 +365,7 @@ def test_init_review(start: Callable[..., Mcp], repo: Repo, version: str) -> Non
         result = server.call(name, arguments, meta)
         assert result["isError"] is True
         assert "No review root at " in text_of(result)
-        assert "Call init_review with the same project_dir" in text_of(result)
+        assert "Call init_review to create it" in text_of(result)
     assert not root.exists()
 
     first = server.call("init_review", {}, meta)
@@ -542,3 +542,34 @@ def test_prompts(start: Callable[..., Mcp], root: Path, version: str) -> None:
         error = server.request("prompts/get", params, meta)["error"]
         assert error["code"] == -32602 and message in error["message"], error
     assert server.close() == 0
+
+
+def test_project_dir_rules(
+    start: Callable[..., Mcp], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    server = start(cwd=tmp_path)
+    guide = server.call("get_agent_guide", {"project_dir": "not/absolute"})
+    assert guide["isError"] is False
+    for project_dir in (str(home), tmp_path.anchor):
+        result = server.call("init_review", {"project_dir": project_dir})
+        assert result["isError"] is True
+        assert "home folder or a filesystem root" in text_of(result)
+    assert list(home.iterdir()) == []
+    assert server.close() == 0
+
+
+def test_legacy_root_over_mcp(start: Callable[..., Mcp], repo: Repo) -> None:
+    write_subject(repo.path, "pkg", {"id": "OLD-1", "title": "old"})
+    server = start(cwd=repo.path)
+    [item] = json.loads(text_of(server.call("list_reviews", {"project_dir": str(repo.path)})))
+    assert item["id"] == "OLD-1"
+    report = json.loads(text_of(server.call("init_review", {"project_dir": str(repo.path)})))
+    assert Path(report["root"]) == repo.path.resolve()
+    assert Path(report["created"][0]) == repo.path.resolve() / "diffdesk.toml"
+    assert not (repo.path / "subjects" / "example").exists()
+    assert server.close() == 0
+    assert "diffdesk init" in server.stderr_path.read_text(encoding="utf-8")

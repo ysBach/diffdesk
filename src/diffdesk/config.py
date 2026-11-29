@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from . import gitio
+
+log = logging.getLogger(__name__)
+
 CONFIG_NAME = "diffdesk.toml"
-# Name of the review root that ``diffdesk init`` creates in the start folder,
+# Name of the review root that ``diffdesk init`` creates in the project folder,
 # and that the root search looks for. The name is an arbitrary choice.
 DEFAULT_ROOT_NAME = "review"
 DEFAULT_PATHS = {
@@ -53,34 +59,122 @@ class Config:
     ui: dict[str, Any]
 
 
-def _find_root(start: Path) -> Path | None:
-    """Search `start` and its parent folders for a review root.
+class RootNotFound(FileNotFoundError):
+    """No review root was found, and the command does not create one.
 
-    For each folder ``D``, from `start` upward, ``D`` is the root if
-    ``D/diffdesk.toml`` exists, else ``D/review`` is the root if
-    ``D/review/diffdesk.toml`` exists.
-
-    Parameters
+    Attributes
     ----------
     start : Path
-        The folder where the search starts.
+        The folder where the search started.
+    project : Path
+        The project folder: the top folder of the git work tree that holds
+        `start`, else `start`.
+    """
 
-    Returns
-    -------
-    Path or None
-        The absolute path of the first root found, or `None`.
+    def __init__(self, start: Path, project: Path) -> None:
+        where = (
+            str(start) if start == project else f"{start} or its parent folders up to {project}"
+        )
+        super().__init__(
+            f"No review root found: no {CONFIG_NAME} and no {DEFAULT_ROOT_NAME}/{CONFIG_NAME} "
+            f"in {where}"
+        )
+        self.start = start
+        self.project = project
+
+
+class UnsafeFolder(ValueError):
+    """A folder in which diffdesk does not create a review root or run setup."""
+
+
+def toml_string(text: str) -> str:
+    """Return `text` as a TOML basic string.
+
+    JSON escapes are also TOML escapes. Characters outside ASCII stay as
+    they are, because TOML does not accept the surrogate pairs that JSON
+    uses for characters outside the Basic Multilingual Plane. DEL must be
+    escaped in TOML but not in JSON.
+    """
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def project_folder(start: Path) -> Path:
+    """Return the top folder of the git work tree that holds `start`, else `start`.
+
+    Both are absolute.
     """
     start = start.resolve()
-    for folder in (start, *start.parents):
-        if (folder / CONFIG_NAME).is_file():
-            return folder
-        if (folder / DEFAULT_ROOT_NAME / CONFIG_NAME).is_file():
-            return folder / DEFAULT_ROOT_NAME
-    return None
+    top = gitio.toplevel(str(start))
+    return Path(top).resolve() if top else start
+
+
+def check_safe_folder(folder: Path) -> None:
+    """Raise if `folder` is the home folder or a filesystem root.
+
+    Raises
+    ------
+    UnsafeFolder
+        If `folder` is the home folder of the user or a filesystem root.
+    """
+    folder = folder.resolve()
+    try:
+        home = Path.home().resolve()
+    except RuntimeError:
+        home = None
+    if folder.parent == folder or folder == home:
+        raise UnsafeFolder(
+            f"{folder} is the home folder or a filesystem root. diffdesk does not "
+            "create a review root or run setup there; use a project folder."
+        )
+
+
+def _is_legacy_root(folder: Path) -> bool:
+    """Whether `folder` is a review root of diffdesk 0.1.1, made without ``diffdesk.toml``.
+
+    Such a folder holds ``reviews.json``, or a file
+    ``subjects/<package>/<id>.json`` that is a JSON object with ``id`` and
+    ``title``.
+    """
+    if (folder / DEFAULT_PATHS["reviews"]).is_file():
+        return True
+    try:
+        packages = [p for p in (folder / DEFAULT_PATHS["subjects"]).iterdir() if p.is_dir()]
+        for package in packages:
+            for path in package.glob("*.json"):
+                try:
+                    data = json.loads(path.read_bytes())
+                except (OSError, ValueError):
+                    continue
+                if isinstance(data, dict) and "id" in data and "title" in data:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def is_root(folder: Path) -> bool:
+    """Whether `folder` is a review root: it holds ``diffdesk.toml``, or it is a 0.1.1 root."""
+    return (folder / CONFIG_NAME).is_file() or _is_legacy_root(folder)
 
 
 def resolve_root(arg: str | Path | None, start: Path, *, create: bool = False) -> Path:
     """Return the review root of a command or a tool call.
+
+    The rule, in this order:
+
+    1. `arg`, else the environment variable ``DIFFDESK_ROOT`` if it is set
+       and not empty.
+    2. A search from `start` upward to the project folder (see
+       `project_folder`), both included. For each folder ``D``, ``D`` is the
+       root if ``D/diffdesk.toml`` exists, else ``D/review`` is the root if
+       ``D/review/diffdesk.toml`` exists. The nearest match wins. Outside a
+       git work tree, only `start` is checked.
+    3. `start`, else the project folder, if it is a root of diffdesk 0.1.1
+       (see `is_root`). A warning suggests ``diffdesk init``.
+    4. If `create` is `True`: ``<project folder>/review``. Else
+       `RootNotFound` is raised.
+
+    The folder name ``review`` is an arbitrary choice.
 
     Parameters
     ----------
@@ -88,27 +182,57 @@ def resolve_root(arg: str | Path | None, start: Path, *, create: bool = False) -
         The review root given on the command line, if any.
     start : Path
         The folder where the search starts: the current folder for a
-        command, the project folder for an MCP tool.
+        command, the ``project_dir`` of an MCP tool call.
     create : bool, optional
-        `True` for a command that creates the root (``diffdesk init``). It
-        changes only the result when no root is found. Default: `False`.
+        `True` for a command that creates the root (``diffdesk init``,
+        ``init_review``, ``diffdesk setup``). Default: `False`.
 
     Returns
     -------
     Path
-        `arg` if it is given, else the environment variable
-        ``DIFFDESK_ROOT`` if it is set and not empty, else the root that
-        the search from `start` finds (see ``_find_root``). If none is found: ``start/review`` if
-        `create` is `True`, else `start` itself, so that a root without
-        ``diffdesk.toml`` works from inside.
+        The review root. It is `arg` or ``DIFFDESK_ROOT`` as given, else an
+        absolute path.
+
+    Raises
+    ------
+    RootNotFound
+        If no root is found and `create` is `False`.
+    UnsafeFolder
+        If `create` is `True` and the root to create, or the project folder
+        that would hold it, is the home folder or a filesystem root.
     """
     explicit = arg or os.environ.get("DIFFDESK_ROOT")
     if explicit:
+        if create:
+            check_safe_folder(Path(explicit))
         return Path(explicit)
-    found = _find_root(start)
-    if found is not None:
-        return found
-    return start.resolve() / DEFAULT_ROOT_NAME if create else start.resolve()
+    start = start.resolve()
+    project = project_folder(start)
+    folders = [start]
+    if start != project and start.is_relative_to(project):
+        folders += [folder for folder in start.parents if folder.is_relative_to(project)]
+    for folder in folders:
+        if (folder / CONFIG_NAME).is_file():
+            return folder
+        if (folder / DEFAULT_ROOT_NAME / CONFIG_NAME).is_file():
+            return folder / DEFAULT_ROOT_NAME
+    for folder in dict.fromkeys((start, project)):
+        if _is_legacy_root(folder):
+            if create:
+                check_safe_folder(folder)
+            else:
+                log.warning(
+                    "%s is a review root of diffdesk 0.1.1 without %s; run 'diffdesk init %s' "
+                    "to add one",
+                    folder,
+                    CONFIG_NAME,
+                    folder,
+                )
+            return folder
+    if not create:
+        raise RootNotFound(start, project)
+    check_safe_folder(project)
+    return project / DEFAULT_ROOT_NAME
 
 
 def _rel_path(key: str, value: Any) -> PurePosixPath:

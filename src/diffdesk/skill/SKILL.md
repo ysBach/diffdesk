@@ -23,15 +23,17 @@ absolute path of the project folder, in every call. Else, run the commands.
 | `diffdesk reviews --status change --status rejected` | `list_reviews` (`statuses`: change, rejected) |
 
 The review root is the folder that holds the subjects and the verdicts.
-diffdesk checks the current folder (or `project_dir`) and then each parent
-folder: a folder with `diffdesk.toml` is the root, else its `review` subfolder
-if that holds `diffdesk.toml`. Run the commands anywhere inside the project. Do
-not add the review folder to your commits.
+diffdesk checks the current folder (or `project_dir`) and each parent folder up
+to the top folder of the git work tree: a folder with `diffdesk.toml` is the
+root, else its `review` subfolder if that holds `diffdesk.toml`. Run the
+commands anywhere inside the project. Do not add the review folder to your
+commits.
 
 ## Send commits for review
 
-1. If the project has no review root yet, run `diffdesk init` in the project
-   folder. It creates the folder `review`.
+1. If the project has no review root yet (the other commands say so), run
+   `diffdesk init`. It creates the folder `review` in the top folder of the git
+   work tree.
 2. Make one commit for each change. Do not put unrelated changes in one commit.
 3. For each commit, run `diffdesk add` once:
 

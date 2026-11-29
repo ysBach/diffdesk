@@ -11,7 +11,14 @@ from conftest import Client, commit, git, write_subject
 
 from diffdesk import cli
 from diffdesk.cli import main
-from diffdesk.config import Config, ConfigError, load_config, resolve_root
+from diffdesk.config import (
+    Config,
+    ConfigError,
+    RootNotFound,
+    UnsafeFolder,
+    load_config,
+    resolve_root,
+)
 from diffdesk.server import DiffdeskServer
 
 
@@ -201,6 +208,7 @@ def test_root_order_for_serve_and_mcp(
     wanted, other = tmp_path / "wanted", tmp_path / "other"
     wanted.mkdir()
     other.mkdir()
+    (wanted / "diffdesk.toml").write_text("", encoding="utf-8")
     seen: list[Path] = []
     root_args: list[str | None] = []
 
@@ -221,6 +229,13 @@ def test_root_order_for_serve_and_mcp(
     assert root_args == [arg[0] if arg else None]
 
 
+def make_files(base: Path, files: list[str]) -> None:
+    """Create empty files below `base`."""
+    for rel in files:
+        (base / rel).parent.mkdir(parents=True, exist_ok=True)
+        (base / rel).write_text("", encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     ("files", "start", "expected"),
     [
@@ -229,12 +244,11 @@ def test_root_order_for_serve_and_mcp(
         (["p/review/diffdesk.toml"], "p/src/deep", "p/review"),
         (["p/review/diffdesk.toml"], "p/review/subjects", "p/review"),
         (["p/diffdesk.toml", "p/review/diffdesk.toml"], "p", "p"),
-        (["diffdesk.toml", "p/review/diffdesk.toml"], "p/src", "p/review"),
-        (["review/diffdesk.toml", "p/diffdesk.toml"], "p/src", "p"),
-        (["review/diffdesk.toml"], "p/src", "review"),
+        (["p/diffdesk.toml", "p/src/review/diffdesk.toml"], "p/src/deep", "p/src/review"),
+        (["p/review/diffdesk.toml", "p/src/diffdesk.toml"], "p/src/deep", "p/src"),
     ],
 )
-def test_resolve_root_searches_upward(
+def test_resolve_root_searches_up_to_the_git_top_folder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     files: list[str],
@@ -243,26 +257,140 @@ def test_resolve_root_searches_upward(
 ) -> None:
     monkeypatch.delenv("DIFFDESK_ROOT", raising=False)
     base = tmp_path / "base"
-    for rel in files:
-        (base / rel).parent.mkdir(parents=True, exist_ok=True)
-        (base / rel).write_text("", encoding="utf-8")
+    git(tmp_path, "init", "-q", "-b", "main", str(base / "p"))
+    make_files(base, files)
     (base / start).mkdir(parents=True, exist_ok=True)
     for create in (False, True):
         assert resolve_root(None, base / start, create=create) == (base / expected).resolve()
 
 
-def test_resolve_root_without_a_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resolve_root_never_searches_above_the_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DIFFDESK_ROOT", raising=False)
+    make_files(tmp_path, ["review/diffdesk.toml", "diffdesk.toml"])
+    repo, plain = tmp_path / "repo", tmp_path / "plain"
+    git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    (repo / "src").mkdir()
+    (plain / "src").mkdir(parents=True)
+    for start, project in ((repo / "src", repo), (plain / "src", plain / "src")):
+        with pytest.raises(RootNotFound) as exc:
+            resolve_root(None, start)
+        assert exc.value.project == project.resolve()
+        assert resolve_root(None, start, create=True) == project.resolve() / "review"
+
+
+def test_resolve_root_given_and_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv("DIFFDESK_ROOT", raising=False)
     start = tmp_path / "project"
-    (start / "subjects").mkdir(parents=True)
-    assert resolve_root(None, start) == start.resolve()
-    assert resolve_root(None, start, create=True) == start.resolve() / "review"
+    start.mkdir()
     assert resolve_root("given", start) == Path("given")
     monkeypatch.setenv("DIFFDESK_ROOT", str(tmp_path / "env"))
     assert resolve_root(None, start, create=True) == tmp_path / "env"
     assert resolve_root("given", start) == Path("given")
     monkeypatch.setenv("DIFFDESK_ROOT", "")
-    assert resolve_root(None, start) == start.resolve()
+    with pytest.raises(RootNotFound):
+        resolve_root(None, start)
+
+
+@pytest.mark.parametrize(
+    ("files", "content", "legacy"),
+    [
+        (["reviews.json"], "[]", True),
+        (["subjects/pkg/A-1.json"], '{"id": "A-1", "title": "t"}', True),
+        (["subjects/pkg/A-1.json"], "{}", False),
+        (["subjects/pkg/A-1.json"], "not json", False),
+        (["subjects/A-1.json"], '{"id": "A-1", "title": "t"}', False),
+        (["subjects/bert/notes.txt"], "", False),
+    ],
+)
+def test_legacy_roots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    files: list[str],
+    content: str,
+    legacy: bool,
+) -> None:
+    monkeypatch.delenv("DIFFDESK_ROOT", raising=False)
+    project = tmp_path / "project"
+    git(tmp_path, "init", "-q", "-b", "main", str(project))
+    for rel in files:
+        (project / rel).parent.mkdir(parents=True, exist_ok=True)
+        (project / rel).write_text(content, encoding="utf-8")
+    (project / "src").mkdir()
+    if legacy:
+        assert resolve_root(None, project / "src") == project.resolve()
+        assert f"diffdesk init {project.resolve()}" in caplog.text
+        assert resolve_root(None, project / "src", create=True) == project.resolve()
+    else:
+        with pytest.raises(RootNotFound):
+            resolve_root(None, project / "src")
+        assert resolve_root(None, project, create=True) == project.resolve() / "review"
+
+
+def test_init_adds_a_config_file_to_a_legacy_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("DIFFDESK_ROOT", raising=False)
+    project = tmp_path / "project"
+    git(tmp_path, "init", "-q", "-b", "main", str(project))
+    commit(project, {"a.py": "a\n"}, "first")
+    old = write_subject(project, "pkg", {"id": "OLD-1", "title": "old"})
+    (project / "reviews.json").write_text("[]", encoding="utf-8")
+    before = old.read_bytes()
+    monkeypatch.chdir(project)
+    assert main(["init"]) == 0
+    out = capsys.readouterr().out
+    assert (project / "diffdesk.toml").is_file() and (project / "edits").is_dir()
+    assert old.read_bytes() == before
+    assert not (project / "subjects" / "example").exists() and not (project / "review").exists()
+    assert "created" in out and "EXAMPLE" not in out
+    assert main(["reviews", "--format", "text"]) == 0
+    assert "pkg/OLD-1" in capsys.readouterr().out
+
+
+def test_commands_need_a_review_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("DIFFDESK_ROOT", raising=False)
+    project = tmp_path / "project"
+    git(tmp_path, "init", "-q", "-b", "main", str(project))
+    commit(project, {"src/a.py": "a\n"}, "first")
+    (project / "subjects" / "bert").mkdir(parents=True)
+    monkeypatch.chdir(project / "src")
+    for command in (["add", "--id", "S-1", "--title", "t"], ["validate"], ["reviews"]):
+        assert main(command) == 1
+        err = capsys.readouterr().err
+        assert "No review root found" in err
+        assert "Run 'diffdesk init' to create" in err
+    assert sorted(p.name for p in project.iterdir()) == [".git", "src", "subjects"]
+    assert list((project / "subjects").rglob("*.json")) == []
+
+
+def test_no_root_in_the_home_folder_or_a_filesystem_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("DIFFDESK_ROOT", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(home)
+    for args in (["init"], ["init", str(home)]):
+        assert main(args) == 1
+        assert "home folder or a filesystem root" in capsys.readouterr().err
+    assert list(home.iterdir()) == []
+    with pytest.raises(UnsafeFolder):
+        resolve_root(None, Path(tmp_path.anchor), create=True)
+
+
+def test_init_title_outside_the_basic_multilingual_plane(tmp_path: Path) -> None:
+    root = tmp_path / "rev\U0001f600"
+    assert main(["init", str(root)]) == 0
+    assert load_config(root).title == "rev\U0001f600"
 
 
 def test_commands_find_the_root_from_a_subfolder(
