@@ -22,8 +22,15 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .agent import GUIDE_PATH, collect_reviews, create_subject, schema_errors, validate_subjects
-from .config import load_config
+from .agent import (
+    GUIDE_PATH,
+    collect_reviews,
+    create_subject,
+    init_root,
+    schema_errors,
+    validate_subjects,
+)
+from .config import CONFIG_NAME, DEFAULT_PATHS, load_config
 from .gitio import GitError, InvalidInput
 from .index import STATUSES
 
@@ -52,8 +59,9 @@ CACHE_HINTS = {"ttlMs": 0, "cacheScope": "public"}
 
 INSTRUCTIONS = (
     "diffdesk is a review desk for commits: you write one subject per commit, "
-    "a person reviews it, and you read the verdicts back. Call get_agent_guide "
-    "once before your first add_subject call. After each commit, call add_subject. "
+    "a person reviews it, and you read the verdicts back. If there is no review "
+    "root, call init_review first. Call get_agent_guide once before your first "
+    "add_subject call. After each commit, call add_subject. "
     "Later, call list_reviews to read the verdicts, comments and edits. For each "
     "subject with status change or rejected, do what the comment and the edits ask, "
     "make a new commit and call add_subject for it with a new id. Name the old "
@@ -63,6 +71,25 @@ INSTRUCTIONS = (
 _TEXT = {"type": "string", "minLength": 1}
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "init_review",
+        "title": "Create the review root",
+        "description": (
+            "Create the review root of this server, as 'diffdesk init' does: "
+            "diffdesk.toml, the subjects folder and the edits folder. If the root is "
+            "inside a git repository that has a commit, and the root has no subject yet, "
+            "it also writes one example subject for the first commit. Existing files are "
+            "kept, so it is safe to call again. Returns root and created (the paths that "
+            "this call made)."
+        ),
+        "inputSchema": {"type": "object", "additionalProperties": False},
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
     {
         "name": "add_subject",
         "title": "Add a review subject",
@@ -184,8 +211,9 @@ TOOLS: list[dict[str, Any]] = [
             "Return the diffdesk guide for coding agents, in Markdown: the steps, how to "
             "write 'why', the fields of each review and the subject fields. Read it once "
             "before the first add_subject call. The guide shows shell commands; these "
-            "tools do the same work: 'diffdesk add' is add_subject, 'diffdesk reviews' "
-            "is list_reviews and 'diffdesk validate' is validate_subjects."
+            "tools do the same work: 'diffdesk init' is init_review, 'diffdesk add' is "
+            "add_subject, 'diffdesk reviews' is list_reviews and 'diffdesk validate' is "
+            "validate_subjects."
         ),
         "inputSchema": {"type": "object", "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
@@ -208,7 +236,35 @@ TOOLS_BY_NAME = {tool["name"]: tool for tool in TOOLS}
 MODERN_METHODS = ("server/discover", "tools/list", "tools/call")
 
 
+def _require_root(root: Path) -> None:
+    """Raise if `root` is not a review root yet.
+
+    A review root is a folder with ``diffdesk.toml`` or a subjects folder,
+    as ``init_root`` creates them. A folder with neither is not set up yet,
+    for example the project folder in which a client starts the server.
+
+    Raises
+    ------
+    FileNotFoundError
+        If `root` is not a review root. The message tells the agent to call
+        ``init_review``.
+    """
+    if root.is_dir() and (
+        (root / CONFIG_NAME).is_file() or (root / DEFAULT_PATHS["subjects"]).is_dir()
+    ):
+        return
+    raise FileNotFoundError(
+        f"No review root at {root}. Call init_review to create it, then call this tool again."
+    )
+
+
+def _init_review(root: Path, args: dict[str, Any]) -> dict[str, Any]:
+    created = init_root(root)
+    return {"root": str(root), "created": [str(path) for path in created]}
+
+
 def _add_subject(root: Path, args: dict[str, Any]) -> dict[str, Any]:
+    _require_root(root)
     path, subject = create_subject(
         load_config(root),
         repo=args["repo"],
@@ -230,6 +286,7 @@ def _add_subject(root: Path, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _list_reviews(root: Path, args: dict[str, Any]) -> list[dict[str, Any]]:
+    _require_root(root)
     return collect_reviews(
         load_config(root),
         statuses=args.get("statuses"),
@@ -244,6 +301,7 @@ def _validate_subjects(root: Path, args: dict[str, Any]) -> dict[str, Any]:
 
 
 HANDLERS: dict[str, Callable[[Path, dict[str, Any]], Any]] = {
+    "init_review": _init_review,
     "add_subject": _add_subject,
     "list_reviews": _list_reviews,
     "get_agent_guide": lambda root, args: GUIDE_PATH.read_text(encoding="utf-8"),

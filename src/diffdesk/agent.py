@@ -1,8 +1,9 @@
-"""Functions for coding agents: write a subject for a commit and read reviews back.
+"""Functions for coding agents: create a review root, write a subject for a commit
+and read reviews back.
 
-The ``diffdesk add``, ``diffdesk reviews`` and ``diffdesk guide`` commands use
-these functions. Each function checks its own input, so other front ends can
-call it directly.
+The ``diffdesk init``, ``diffdesk add``, ``diffdesk reviews`` and ``diffdesk
+guide`` commands and the MCP server use these functions. Each function checks
+its own input, so other front ends can call it directly.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import gitio
-from .config import Config
+from .config import CONFIG_NAME, Config, load_config
 from .gitio import GitError, InvalidInput
 from .index import (
     DEFAULT_PACKAGE,
@@ -29,6 +30,24 @@ from .index import (
 PACKAGE_DIR = Path(__file__).resolve().parent
 SCHEMA_PATH = PACKAGE_DIR / "subject.schema.json"
 GUIDE_PATH = PACKAGE_DIR / "agent_guide.md"
+
+CONFIG_TEMPLATE = """\
+# diffdesk review root. Every value is optional.
+title = {title}
+
+[paths]
+subjects = "subjects"
+reviews = "reviews.json"
+edits = "edits"
+cache = ".diffdesk-cache"
+
+# [packages.mypackage]
+# depends_on = ["otherpackage"]
+
+[ui]
+theme = "system"
+editor = "codemirror"
+"""
 
 _TYPES: dict[str, Any] = {
     "string": lambda v: isinstance(v, str),
@@ -180,6 +199,73 @@ def validate_subjects(config: Config) -> dict[str, Any]:
                 "API calls for it need 'package'"
             )
     return {"files": len(files), "problems": problems, "warnings": warnings}
+
+
+def init_root(root: Path) -> list[Path]:
+    """Create the layout of a review root and, if possible, one example subject.
+
+    Existing files and folders are kept, so a second call creates nothing.
+    The example points at the first commit of the git repository that holds
+    `root` and is written only if that repository has a commit and the
+    subjects folder has no subject yet.
+
+    Parameters
+    ----------
+    root : Path
+        The review root folder. It is created if it does not exist.
+
+    Returns
+    -------
+    list of Path
+        The files and folders that this call created, below `root`.
+
+    Raises
+    ------
+    ConfigError
+        If an existing ``diffdesk.toml`` holds a value that diffdesk cannot use.
+    OSError
+        If a file or folder cannot be created.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    created: list[Path] = []
+    config_path = root / CONFIG_NAME
+    if not config_path.exists():
+        config_path.write_text(
+            CONFIG_TEMPLATE.format(title=json.dumps(root.resolve().name)), encoding="utf-8"
+        )
+        created.append(config_path)
+    config = load_config(root)
+    for folder in (config.subjects, config.edits):
+        if not folder.exists():
+            folder.mkdir(parents=True)
+            created.append(folder)
+    repo = gitio.toplevel(str(config.root))
+    head = gitio.first_commit(repo) if repo else None
+    if repo and head and not subject_files(config.subjects):
+        example = config.subjects / "example" / "EXAMPLE-1.json"
+        subject = {
+            "id": "EXAMPLE-1",
+            "package": "example",
+            "title": f"First commit of {Path(repo).name}",
+            "priority": "P3",
+            "origin": "new",
+            "recommended": "accept",
+            "summary": "Example made by `diffdesk init`. Delete it when you add real subjects.",
+            "why": (
+                "**Problem**\nNone. This subject shows the format.\n\n"
+                "**Fix logic**\n`base` is the empty tree, so the diff shows every file "
+                "of the first commit."
+            ),
+            "repo": repo,
+            "base": gitio.empty_tree(repo),
+            "head": head,
+            "files": [],
+            "tests": "not run",
+        }
+        example.parent.mkdir(parents=True, exist_ok=True)
+        example.write_text(json.dumps(subject, indent=2) + "\n", encoding="utf-8")
+        created.append(example)
+    return created
 
 
 def create_subject(

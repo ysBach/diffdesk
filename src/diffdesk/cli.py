@@ -10,39 +10,15 @@ import sys
 import webbrowser
 from pathlib import Path
 
-from . import __version__, gitio
-from .agent import (
-    GUIDE_PATH,
-    collect_reviews,
-    create_subject,
-    subject_files,
-    validate_subjects,
-)
-from .config import CONFIG_NAME, ConfigError, load_config
+from . import __version__
+from .agent import GUIDE_PATH, collect_reviews, create_subject, init_root, validate_subjects
+from .config import ConfigError, load_config
 from .gitio import GitError, InvalidInput
 from .index import STATUSES
 from .mcp import serve_stdio
 from .server import DiffdeskServer
 
 log = logging.getLogger(__name__)
-
-CONFIG_TEMPLATE = """\
-# diffdesk review root. Every value is optional.
-title = {title}
-
-[paths]
-subjects = "subjects"
-reviews = "reviews.json"
-edits = "edits"
-cache = ".diffdesk-cache"
-
-# [packages.mypackage]
-# depends_on = ["otherpackage"]
-
-[ui]
-theme = "system"
-editor = "codemirror"
-"""
 
 
 def resolve_root(arg: str | None) -> Path:
@@ -81,60 +57,18 @@ def cmd_validate(root: Path) -> int:
 
 
 def cmd_init(root: Path) -> int:
-    """Create the layout of a review root and, if possible, one example subject.
-
-    The example points at the first commit of the git repository that holds
-    `root` and is written only if that repository has a commit and the
-    subjects folder has no subject yet.
+    """Create a review root with ``agent.init_root`` and print what was created.
 
     Returns
     -------
     int
         Always 0.
     """
-    root.mkdir(parents=True, exist_ok=True)
-    created: list[Path] = []
-    config_path = root / CONFIG_NAME
-    if not config_path.exists():
-        config_path.write_text(
-            CONFIG_TEMPLATE.format(title=json.dumps(root.resolve().name)), encoding="utf-8"
-        )
-        created.append(config_path)
-    config = load_config(root)
-    for folder in (config.subjects, config.edits):
-        if not folder.exists():
-            folder.mkdir(parents=True)
-            created.append(folder)
-    repo = gitio.toplevel(str(config.root))
-    head = gitio.first_commit(repo) if repo else None
-    if repo and head and not subject_files(config.subjects):
-        example = config.subjects / "example" / "EXAMPLE-1.json"
-        subject = {
-            "id": "EXAMPLE-1",
-            "package": "example",
-            "title": f"First commit of {Path(repo).name}",
-            "priority": "P3",
-            "origin": "new",
-            "recommended": "accept",
-            "summary": "Example made by `diffdesk init`. Delete it when you add real subjects.",
-            "why": (
-                "**Problem**\nNone. This subject shows the format.\n\n"
-                "**Fix logic**\n`base` is the empty tree, so the diff shows every file "
-                "of the first commit."
-            ),
-            "repo": repo,
-            "base": gitio.empty_tree(repo),
-            "head": head,
-            "files": [],
-            "tests": "not run",
-        }
-        example.parent.mkdir(parents=True, exist_ok=True)
-        example.write_text(json.dumps(subject, indent=2) + "\n", encoding="utf-8")
-        created.append(example)
+    created = init_root(root)
     for path in created:
         print(f"created {path}")
     if not created:
-        print(f"nothing to create in {config.root}")
+        print(f"nothing to create in {root.resolve()}")
     return 0
 
 

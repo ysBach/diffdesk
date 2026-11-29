@@ -16,6 +16,7 @@ import pytest
 from conftest import Repo
 
 from diffdesk.agent import GUIDE_PATH
+from diffdesk.cli import main
 
 MODERN = "2026-07-28"
 META = {
@@ -23,7 +24,8 @@ META = {
     "io.modelcontextprotocol/clientInfo": {"name": "test-client", "version": "1.0"},
     "io.modelcontextprotocol/clientCapabilities": {},
 }
-TOOL_NAMES = ["add_subject", "list_reviews", "get_agent_guide", "validate_subjects"]
+REVISIONS = [MODERN, "2025-11-25", "2025-06-18"]
+TOOL_NAMES = ["init_review", "add_subject", "list_reviews", "get_agent_guide", "validate_subjects"]
 # Arbitrary limit, so that a server that does not answer fails the test
 # instead of blocking it.
 TIMEOUT_S = 30
@@ -139,6 +141,14 @@ def text_of(result: dict[str, Any]) -> str:
     return block["text"]
 
 
+def open_session(server: Mcp, version: str) -> dict[str, Any] | None:
+    """Start using protocol `version`; return the _meta to send with each request."""
+    if version == MODERN:
+        return META
+    assert server.initialize(version)["protocolVersion"] == version
+    return None
+
+
 def test_modern_discover_and_tools_list(start: Callable[..., Mcp], root: Path) -> None:
     server = start("--root", str(root))
     discover = server.request("server/discover", meta=META)["result"]
@@ -147,6 +157,7 @@ def test_modern_discover_and_tools_list(start: Callable[..., Mcp], root: Path) -
     assert discover["capabilities"] == {"tools": {}}
     assert "get_agent_guide" in discover["instructions"]
     assert "new commit" in discover["instructions"]
+    assert "call init_review first" in discover["instructions"]
     assert (discover["ttlMs"], discover["cacheScope"]) == (0, "public")
     assert discover["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "diffdesk"
 
@@ -339,4 +350,56 @@ def test_root_selection(
         server = start(cwd=root)
     report = json.loads(text_of(server.call("validate_subjects", {})))
     assert Path(report["root"]) == root.resolve() and report["files"] == 7
+    assert server.close() == 0
+
+
+@pytest.mark.parametrize("version", REVISIONS)
+def test_init_review(start: Callable[..., Mcp], repo: Repo, version: str) -> None:
+    root = repo.path / "mcp" / "review"
+    server = start("--root", str(root))
+    meta = open_session(server, version)
+    add_args = {"repo": str(repo.path), "id": "X", "title": "t"}
+    for name, arguments in [("list_reviews", {}), ("add_subject", add_args)]:
+        result = server.call(name, arguments, meta)
+        assert result["isError"] is True
+        assert f"No review root at {root.resolve()}. Call init_review" in text_of(result)
+    assert not root.exists()
+
+    first = server.call("init_review", {}, meta)
+    assert first["isError"] is False
+    report = json.loads(text_of(first))
+    resolved = root.resolve()
+    assert Path(report["root"]) == resolved
+    assert [Path(path) for path in report["created"]] == [
+        resolved / "diffdesk.toml",
+        resolved / "subjects",
+        resolved / "edits",
+        resolved / "subjects" / "example" / "EXAMPLE-1.json",
+    ]
+    again = server.call("init_review", {}, meta)
+    assert again["isError"] is False
+    assert json.loads(text_of(again)) == {"root": str(resolved), "created": []}
+
+    cli_root = repo.path / "cli" / "review"
+    assert main(["init", str(cli_root)]) == 0
+    for rel in ("diffdesk.toml", "subjects/example/EXAMPLE-1.json"):
+        assert (root / rel).read_bytes() == (cli_root / rel).read_bytes()
+
+    [example] = json.loads(text_of(server.call("list_reviews", {}, meta)))
+    assert (example["id"], example["head"]) == ("EXAMPLE-1", repo.commits[0])
+    assert server.call("add_subject", add_args, meta)["isError"] is False
+    assert (root / "subjects" / "repo" / "X.json").is_file()
+    assert server.close() == 0
+
+
+def test_folder_without_review_root(start: Callable[..., Mcp], tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    server = start(cwd=project)
+    result = server.call("list_reviews", {})
+    assert result["isError"] is True and "Call init_review" in text_of(result)
+
+    created = json.loads(text_of(server.call("init_review", {})))["created"]
+    assert len(created) == 3
+    assert server.call("list_reviews", {})["isError"] is False
     assert server.close() == 0
