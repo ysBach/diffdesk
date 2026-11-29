@@ -52,15 +52,15 @@ packages = ["src/diffdesk"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "src/diffdesk",
-    "tests",
-    "vendor-src/package.json",
-    "vendor-src/package-lock.json",
-    "vendor-src/build.mjs",
-    "vendor-src/OFL.txt",
-    "README.md",
-    "CHANGELOG.md",
-    "LICENSE",
+    "/src/diffdesk",
+    "/tests",
+    "/vendor-src/package.json",
+    "/vendor-src/package-lock.json",
+    "/vendor-src/build.mjs",
+    "/vendor-src/OFL.txt",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
 ]
 
 [tool.pytest.ini_options]
