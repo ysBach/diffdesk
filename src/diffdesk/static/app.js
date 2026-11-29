@@ -1,5 +1,5 @@
 import { api } from './js/api.js';
-import { $, h, reviewedOf } from './js/dom.js';
+import { $, h, reviewedOf, timeEl } from './js/dom.js';
 import * as settings from './js/settings.js';
 import { Tree } from './js/tree.js';
 import { DiffView } from './js/diffview.js';
@@ -34,6 +34,17 @@ function showMessage(text, kind = '') {
   el.className = `message${kind ? ` ${kind}` : ''}`;
 }
 
+/** Message next to the buttons of the top bar, for actions that do not need an open subject. */
+function showTop(text, kind = '') {
+  const el = $('top-message');
+  el.textContent = text;
+  el.title = text;
+  el.className = `top-message${kind ? ` ${kind}` : ''}`;
+}
+
+const NOTE = 'Verdicts and comments are only saved in the review folder. The agent reads them when you tell it "use diffdesk", or when you use Copy for agent.';
+const NOTE_RUN = 'Verdicts and comments are only saved in the review folder. The agent reads them when you tell it "use diffdesk", or when you use Copy for agent or Run agent.';
+
 /* Counts and title */
 
 function renderMeta() {
@@ -45,6 +56,15 @@ function renderMeta() {
   document.title = title;
   const total = m.counts?.total ?? 0;
   $('counter').textContent = `${reviewedOf(m.counts || {})} of ${total} reviewed`;
+  const agent = m.counts?.by_agent_state || {};
+  // A sent subject still waits for the agent: only an answer ends the wait.
+  const waiting = (agent.waiting || 0) + (agent.sent || 0);
+  $('waiting-count').textContent = `${waiting} waiting for the agent${agent.sent ? ` (${agent.sent} sent)` : ''}`;
+  $('copy-waiting').disabled = !waiting;
+  $('run-waiting').hidden = !m.agent_run;
+  $('run-waiting').disabled = !waiting;
+  $('btn-run').hidden = !m.agent_run;
+  $('handoff-note').textContent = m.agent_run ? NOTE_RUN : NOTE;
 }
 
 async function refreshMeta() {
@@ -208,6 +228,95 @@ function focusComment() {
   if (!state.current) return;
   $('comment').focus();
   showMessage('Write what to change. Cmd+Enter or Ctrl+Enter sends the change request.');
+}
+
+/* Hand the review to an agent */
+
+/** Show the prompt in a box to select and copy. Resolves to 'sent' when the person marks it sent. */
+function showCopyBox(text) {
+  const dialog = $('copy-dialog');
+  $('copy-text').value = text;
+  dialog.returnValue = '';
+  dialog.showModal();
+  $('copy-text').focus();
+  $('copy-text').select();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true });
+  });
+}
+
+/**
+ * Copy the prompt of one subject, or of every waiting subject for `target` null, and mark it sent.
+ *
+ * @param {{id: string, package: string} | null} target
+ * @param {(text: string, kind?: string) => void} report Where to show the result.
+ */
+async function copyForAgent(target, report) {
+  let res;
+  try {
+    res = await api.prompt(target?.id, target?.package);
+  } catch (err) {
+    report(`Cannot make the prompt: ${err.message}`, 'error');
+    return;
+  }
+  if (!res.subjects.length) {
+    report('No subject waits for the agent.');
+    return;
+  }
+  const names = res.subjects.map((s) => s.id).join(', ');
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(res.text);
+    copied = true;
+  } catch {
+    // No clipboard access (for example no focus or no permission): show the text instead.
+  }
+  if (!copied && (await showCopyBox(res.text)) !== 'sent') {
+    report(`Not marked as sent: ${names}.`);
+    return;
+  }
+  try {
+    await api.sent(res.subjects);
+  } catch (err) {
+    report(`Cannot mark ${names} as sent: ${err.message}`, 'error');
+    return;
+  }
+  report(copied ? `Copied the prompt for ${names}. Paste it into your agent.` : `Marked as sent: ${names}.`, 'ok');
+  await refreshAll();
+}
+
+function copyCurrent() {
+  const s = state.current;
+  if (s) copyForAgent({ id: s.id, package: s.package }, showMessage);
+}
+
+/** Start the agent command for one subject, or for every waiting subject for `target` null. */
+async function runAgent(target, report) {
+  let run;
+  try {
+    run = await api.agentRun(target ? [{ id: target.id, package: target.package }] : null);
+  } catch (err) {
+    report(`Cannot start the agent: ${err.message}`, 'error');
+    return;
+  }
+  report(`Started the agent in ${run.repo}. Click Refresh to see when it ends.`, 'ok');
+  await refreshAll();
+}
+
+async function refreshRuns() {
+  const box = $('runs');
+  if (!state.meta?.agent_run) {
+    box.hidden = true;
+    return;
+  }
+  const { runs } = await api.agentRuns();
+  box.hidden = !runs.length;
+  box.replaceChildren(...runs.map((r) => h('div', {},
+    `Agent in ${r.repo} for ${r.subjects.map((s) => s.id).join(', ')}: `,
+    h('b', { text: r.running ? 'running' : `ended with exit code ${r.exit_code}` }),
+    ', started ', timeEl(r.started_at, settings.get('date_format')),
+    '. Log: ', h('code', { text: r.log }),
+  )));
 }
 
 /* Line comments */
@@ -374,7 +483,7 @@ async function refreshCurrent() {
   if (state.current !== old) return;
   state.current = s;
   const key = (x) => JSON.stringify([x.repo, x.base, x.head, (x.files || []).map((f) => (typeof f === 'string' ? f : f.path))]);
-  const strip = ({ review, files, status, edited, line_comments, ...rest }) => JSON.stringify(rest);
+  const strip = ({ review, files, status, edited, line_comments, agent_state, sent_at, answered_by, ...rest }) => JSON.stringify(rest);
   if (strip(s) !== strip(old)) {
     renderSubject(s);
   } else {
@@ -402,7 +511,7 @@ async function refreshOverview() {
 function refreshAll() {
   state.refreshing ||= (async () => {
     try {
-      await Promise.all([refreshMeta(), tree.refresh(), refreshCurrent(), refreshOverview()]);
+      await Promise.all([refreshMeta().then(refreshRuns), tree.refresh(), refreshCurrent(), refreshOverview()]);
     } catch (err) {
       showMessage(`Refresh failed: ${err.message}`, 'error');
     } finally {
@@ -473,6 +582,10 @@ $('btn-reject').addEventListener('click', () => sendVerdict('reject'));
 $('btn-change').addEventListener('click', () => sendVerdict('change'));
 $('btn-save').addEventListener('click', () => saveEdits());
 $('btn-discard').addEventListener('click', () => discardEdit());
+$('btn-copy').addEventListener('click', () => copyCurrent());
+$('btn-run').addEventListener('click', () => state.current && runAgent(state.current, showMessage));
+$('copy-waiting').addEventListener('click', () => copyForAgent(null, showTop));
+$('run-waiting').addEventListener('click', () => runAgent(null, showTop));
 $('refresh').addEventListener('click', () => refreshAll());
 $('pkg-filter-clear').addEventListener('click', () => filterPackage(null));
 for (const btn of document.querySelectorAll('[data-view]')) btn.addEventListener('click', () => showView(btn.dataset.view));
@@ -517,7 +630,7 @@ $('lc-text').addEventListener('keydown', (e) => {
 });
 
 // `key` is matched without Alt; `code` (the physical key) with Alt, because Option+letter types
-// a character on macOS. `verdict` keys ignore auto-repeat, so a held key judges one subject.
+// a character on macOS. `once` keys ignore auto-repeat, so a held key acts on one subject once.
 const KEYS = [
   { key: 'j', code: 'KeyJ', run: () => tree.step(1) },
   { key: 'n', code: 'KeyN', run: () => tree.step(1) },
@@ -525,10 +638,11 @@ const KEYS = [
   { key: 'p', code: 'KeyP', run: () => tree.step(-1) },
   { key: ']', code: 'BracketRight', run: () => goToChange(1) },
   { key: '[', code: 'BracketLeft', run: () => goToChange(-1) },
-  { key: 'a', code: 'KeyA', verdict: true, run: () => sendVerdict('accept') },
-  { key: 'r', code: 'KeyR', verdict: true, run: () => sendVerdict('reject') },
-  { key: 'c', code: 'KeyC', verdict: true, run: () => focusComment() },
+  { key: 'a', code: 'KeyA', once: true, run: () => sendVerdict('accept') },
+  { key: 'r', code: 'KeyR', once: true, run: () => sendVerdict('reject') },
+  { key: 'c', code: 'KeyC', once: true, run: () => focusComment() },
   { key: 'm', code: 'KeyM', run: () => newLineComment() },
+  { key: 'y', code: 'KeyY', once: true, run: () => copyCurrent() },
   { key: '?', code: 'Slash', shift: true, run: () => showKeys() },
 ];
 
@@ -545,7 +659,7 @@ document.addEventListener('keydown', (e) => {
   if (!action) return;
   e.preventDefault();
   e.stopPropagation();
-  if (!(e.repeat && action.verdict)) action.run();
+  if (!(e.repeat && action.once)) action.run();
 }, true);
 
 /* Start */
@@ -556,7 +670,7 @@ async function start() {
   initWhyPanel();
   try {
     await refreshMeta();
-    await tree.load();
+    await Promise.all([tree.load(), refreshRuns()]);
   } catch (err) {
     $('counter').textContent = 'Cannot load subjects';
     showMessage(err.message, 'error');

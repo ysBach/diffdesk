@@ -290,6 +290,9 @@ code { font-size: 0.92em; }
 .badge { font-weight: 600; color: #000; }
 .badge.st-pending { color: var(--fg); }
 .badge.edited { background: none; color: var(--accent); border: 1px solid var(--accent); margin-left: 4px; }
+.badge.agent { background: none; color: var(--fg); border: 1px dashed var(--fg-dim); margin-left: 4px; font-weight: normal; }
+.badge.agent-waiting, .mark.agent-waiting { border-color: var(--warn); color: var(--warn); border-style: solid; }
+.mark.agent-sent, .mark.agent-answered { color: var(--fg-dim); }
 .tag { border: 1px solid var(--border); color: var(--fg-dim); }
 
 /* Flow */
@@ -520,6 +523,13 @@ button.save { border-color: var(--accent); color: var(--accent); }
 .last-verdict { color: var(--fg-dim); overflow-wrap: anywhere; }
 .comment-text { white-space: pre-wrap; }
 .message { text-align: right; min-height: 1.4em; }
+.handoff-note { grid-column: 1 / -1; margin: 0; color: var(--fg-dim); font-size: 0.92em; }
+.top-message { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-message.error { color: var(--bad); }
+.top-message.ok { color: var(--ok); }
+.runs { padding: 4px 10px; border-bottom: 1px solid var(--border); color: var(--fg-dim); overflow-wrap: anywhere; }
+.runs div + div { margin-top: 2px; }
+#copy-text { width: min(600px, 86vw); font-family: var(--code-font); font-size: 0.92em; margin-top: 8px; }
 .message.error { color: var(--bad); }
 .message.ok { color: var(--ok); }
 

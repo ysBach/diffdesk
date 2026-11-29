@@ -57,6 +57,19 @@ export function statusBar(byStatus, total) {
   return bar;
 }
 
+export const AGENT_LABEL = {
+  waiting: 'Waiting for the agent',
+  sent: 'Sent to the agent',
+  answered: 'Answered',
+};
+
+/** Badge of the agent state, or `null` when the agent has nothing to do. */
+export function agentBadge(state, answeredBy) {
+  if (!AGENT_LABEL[state]) return null;
+  const by = state === 'answered' && answeredBy?.length ? ` by ${answeredBy.join(', ')}` : '';
+  return h('span', { class: `badge agent agent-${state}`, text: `${AGENT_LABEL[state]}${by}` });
+}
+
 export function statusBadge(status) {
   const s = STATUS_LABEL[status] ? status : 'pending';
   return h('span', { class: `badge st-${s}`, text: STATUS_LABEL[s] });

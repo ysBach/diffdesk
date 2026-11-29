@@ -64,6 +64,7 @@ export const SHORTCUTS = [
   ['Cmd+Enter or Ctrl+Enter', 'Send the comment as a change request (in the comment box)'],
   ['Escape', 'Leave the comment box'],
   ['m', 'Add a line comment on the cursor line'],
+  ['y', 'Copy the review of this subject for an agent'],
   ['?', 'Show the keyboard shortcuts'],
   ['Alt+key (Option+key on macOS)', 'The keys above, in the editor'],
   ['Up / Down', 'Move in the tree'],

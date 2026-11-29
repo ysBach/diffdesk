@@ -58,4 +58,11 @@ export const api = {
   review: (body) => post('/api/review', body),
   edit: (body) => post('/api/edit', body),
   lineComment: (body) => post('/api/line-comment', body),
+  /** `{text, subjects}` for one subject, or for every subject that waits for the agent when `id` is null. */
+  prompt: (id, pkg) => request(`/api/prompt${query({ id, package: pkg })}`, fresh),
+  /** Mark `subjects` ([{id, package}]) as sent to an agent. */
+  sent: (subjects) => post('/api/sent', { subjects }),
+  agentRuns: () => request('/api/agent-run', fresh),
+  /** Start the agent command for `subjects`, or for every waiting subject when `subjects` is null. */
+  agentRun: (subjects) => post('/api/agent-run', subjects ? { subjects } : {}),
 };

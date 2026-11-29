@@ -1,7 +1,7 @@
 // Tree view: package > branch > subjects (commit order) > files.
 // The whole tree is one virtual list: only the rows in view are in the DOM.
 import { api } from './api.js';
-import { h, statusBar, reviewedOf, frameOnce, STATUS_LABEL } from './dom.js';
+import { h, statusBar, reviewedOf, frameOnce, STATUS_LABEL, AGENT_LABEL } from './dom.js';
 
 // Page size of /api/subjects requests; it is the API's default `limit`.
 const PAGE = 200;
@@ -350,11 +350,13 @@ export class Tree {
       );
     } else if (row.kind === 'subject') {
       const s = row.item;
-      el.title = `${s.id}: ${s.title}\n${STATUS_LABEL[s.status] || s.status}${s.edited ? ', edited' : ''}`;
+      const agent = AGENT_LABEL[s.agent_state];
+      el.title = `${s.id}: ${s.title}\n${STATUS_LABEL[s.status] || s.status}${s.edited ? ', edited' : ''}${agent ? `\n${agent}` : ''}`;
       append(el,
         h('span', { class: 'sid', text: s.id }),
         h('span', { class: 'name dim', text: s.title }),
         s.edited ? h('span', { class: 'mark', text: 'edited' }) : null,
+        agent ? h('span', { class: `mark agent-${s.agent_state}`, text: s.agent_state }) : null,
         h('span', { class: 'count', text: s.status === 'pending' ? '0/1' : '1/1' }),
         statusBar({ [s.status]: 1 }, 1),
       );

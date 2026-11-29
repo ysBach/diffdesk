@@ -1,11 +1,11 @@
 // Subject header, Why panel, Details table and last verdict line.
-import { $, h, inlineCode, statusBadge, timeEl } from './dom.js';
+import { $, h, agentBadge, inlineCode, statusBadge, timeEl } from './dom.js';
 import * as settings from './settings.js';
 
 const KNOWN = new Set([
   'id', 'package', 'title', 'priority', 'origin', 'recommended', 'decisions', 'summary', 'why', 'refs',
   'repo', 'base', 'head', 'files', 'tests', 'senior_verdict', 'branch', 'order', 'depends_on', 'tags',
-  'review', 'status', 'edited', 'line_comments',
+  'review', 'status', 'edited', 'line_comments', 'answers', 'answered_at', 'agent_state', 'sent_at', 'answered_by',
 ]);
 const RECOMMENDED = { accept: 'Accept', reject: 'Reject', 'user-decision': 'Your decision' };
 export const VERDICT = { accept: 'Accepted', reject: 'Rejected', change: 'Change requested' };
@@ -50,6 +50,7 @@ export function renderSubject(s) {
   const decisions = Array.isArray(s.decisions) && s.decisions.length ? s.decisions.join(', ') : 'none';
   fact(facts, 'Decisions', decisions);
   if (Array.isArray(s.depends_on) && s.depends_on.length) fact(facts, 'Depends on', s.depends_on.join(', '));
+  if (Array.isArray(s.answers) && s.answers.length) fact(facts, 'Answers', s.answers.join(', '));
 
   $('s-summary').replaceChildren(...inlineCode(s.summary || ''));
 
@@ -74,7 +75,11 @@ export function renderSubject(s) {
 }
 
 export function renderStatus(s) {
-  $('s-status').replaceChildren(statusBadge(statusOf(s)), ...(editedOf(s) ? [h('span', { class: 'badge edited', text: 'edited' })] : []));
+  $('s-status').replaceChildren(
+    statusBadge(statusOf(s)),
+    ...(editedOf(s) ? [h('span', { class: 'badge edited', text: 'edited' })] : []),
+    ...[agentBadge(s.agent_state, s.answered_by)].filter(Boolean),
+  );
 }
 
 export function renderLastVerdict(s) {

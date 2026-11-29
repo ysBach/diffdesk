@@ -48,10 +48,16 @@
           <button type="button" data-editor="codemirror" aria-pressed="true" title="Bundled editor, works offline">CodeMirror</button>
           <button type="button" data-editor="monaco" aria-pressed="false" title="Loads from cdn.jsdelivr.net when chosen">Monaco</button>
         </div>
+        <span id="waiting-count" class="counter"></span>
+        <button type="button" id="copy-waiting" title="Copy the reviews of every subject that waits for the agent as one prompt">Copy all waiting</button>
+        <button type="button" id="run-waiting" hidden title="Start the agent command for every subject that waits for the agent">Run agent for all waiting</button>
+        <span id="top-message" class="top-message" role="status" aria-live="polite"></span>
         <span class="grow"></span>
         <button type="button" id="refresh" title="Read the subject, verdict and edit files again">Refresh</button>
         <button type="button" id="settings-open" class="icon" title="Settings" aria-label="Settings">&#9881;</button>
       </div>
+
+      <div id="runs" class="runs" hidden></div>
 
       <div id="empty" class="empty">Select a subject on the left.</div>
 
@@ -97,9 +103,13 @@
             <button type="button" id="btn-reject" class="reject" title="Reject diff (r)">Reject diff</button>
             <button type="button" id="btn-change" class="change" title="Request change (c puts the focus in the comment box)">Request change</button>
             <span class="gap"></span>
+            <button type="button" id="btn-copy" title="Copy the review of this subject as a prompt for an agent (y)">Copy for agent</button>
+            <button type="button" id="btn-run" hidden title="Start the agent command for this subject">Run agent</button>
+            <span class="gap"></span>
             <button type="button" id="btn-save" class="save" disabled title="Save the right side of every changed file (Cmd+S or Ctrl+S in the editor)">Save edit</button>
             <button type="button" id="btn-discard" disabled>Discard edit</button>
           </div>
+          <p id="handoff-note" class="handoff-note"></p>
           <div id="last-verdict" class="last-verdict"></div>
           <div id="message" class="message" role="status" aria-live="polite"></div>
         </footer>
@@ -145,6 +155,18 @@
       <div class="dialog-foot">
         <button type="submit" value="cancel" formnovalidate>Cancel</button>
         <button type="submit" value="save" class="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="copy-dialog" aria-labelledby="copy-title">
+    <form method="dialog" class="copy-form">
+      <h2 id="copy-title">Copy the prompt for the agent</h2>
+      <p class="dim">The browser did not let diffdesk copy the text. Select the text, copy it, and paste it into your agent. Then click Mark as sent.</p>
+      <textarea id="copy-text" rows="14" readonly aria-labelledby="copy-title"></textarea>
+      <div class="dialog-foot">
+        <button type="submit" value="close">Close</button>
+        <button type="submit" value="sent" class="save">Mark as sent</button>
       </div>
     </form>
   </dialog>
