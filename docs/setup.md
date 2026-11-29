@@ -96,7 +96,8 @@ existed. The test method and results are in the README, under
 
 ## Claude Code
 
-Label: tested 2026-11-26, Claude Code 2.1.308, claude-opus-5-5.
+Label: MCP server tested 2026-11-26 with diffdesk 0.1.0, Claude Code 2.1.308,
+claude-opus-5-5. `diffdesk setup` not run.
 
 ```bash
 diffdesk setup claude-code
@@ -125,7 +126,8 @@ write that file yourself:
 
 ## Codex CLI
 
-Label: tested 2026-11-25, Codex CLI 0.162.1, gpt-6-luna.
+Label: MCP server tested 2026-11-25 with diffdesk 0.1.0, Codex CLI 0.162.1,
+gpt-6-luna. `diffdesk setup` not run.
 
 ```bash
 diffdesk setup codex
@@ -203,7 +205,8 @@ for every project). The Cursor CLI reads the same file.
 
 ## opencode
 
-Label: MCP connection tested 2026-11-25, opencode 1.19.4, model runs not completed.
+Label: MCP connection tested 2026-11-25 with diffdesk 0.1.0, opencode 1.19.4,
+model runs not completed. `diffdesk setup` not run.
 
 ```bash
 diffdesk setup opencode

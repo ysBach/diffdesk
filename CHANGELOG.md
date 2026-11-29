@@ -44,7 +44,8 @@
 - The browser shows times as `YYYY-MM-DD HH:MM` (ISO 8601) by default.
   The setting `date_format` with the value `locale` uses the format of the
   browser locale.
-- README and `docs/setup.md` start with `diffdesk setup`.
+- The README section "Connect an AI tool" and each tool section of
+  `docs/setup.md` start with `diffdesk setup`.
 
 ### Fixed
 
