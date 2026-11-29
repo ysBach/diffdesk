@@ -143,14 +143,22 @@ def test_add_answers_older_subjects(
     assert "answered_at" not in read_json(review / "subjects/p/OLD-1.json")
     assert main(["validate", str(review)]) == 0
     capsys.readouterr()
+    # PACKAGE/ID names another package; ID names only the package of the new subject.
+    other = ["add", str(review), "--repo", str(repo.path), "--package", "q", "--title", "t"]
+    assert main([*other, "--id", "NEW-Q", "--answers", "p/OLD-1"]) == 0
+    assert read_json(review / "subjects/q/NEW-Q.json")["answers"] == ["p/OLD-1"]
+    capsys.readouterr()
     for answer, message in [
-        ("NOPE", "No subject to answer"),
-        ("NEW-2", "cannot answer itself"),
-        ("../x", "Invalid subject ID"),
+        ("NOPE", "No subject to answer in"),
+        ("OLD-1", "No subject to answer in"),  # no OLD-1 in package q
+        ("q/NEW-2", "cannot answer itself"),
+        ("../x", "Invalid package in answers"),
+        ("a/b/c", "use ID or PACKAGE/ID"),
     ]:
-        assert main([*common, "--id", "NEW-2", "--answers", answer]) == 1
-        assert message in capsys.readouterr().err
-    assert not (review / "subjects/p/NEW-2.json").exists()
+        assert main([*other, "--id", "NEW-2", "--answers", answer]) == 1
+        assert message in capsys.readouterr().err, answer
+    assert not (review / "subjects/q/NEW-2.json").exists()
+    assert main(["validate", str(review)]) == 0
 
 
 def test_add_refuses_same_key_in_other_file(

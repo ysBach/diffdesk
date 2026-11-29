@@ -57,8 +57,8 @@
     "tags": {"$ref": "#/$defs/strings", "description": "Free labels, searched by the filter box."},
     "answers": {
       "type": "array",
-      "items": {"$ref": "#/$defs/name"},
-      "description": "IDs of older subjects whose review this subject answers. diffdesk looks for each ID in the same package first, then in every package."
+      "items": {"type": "string", "pattern": "^(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?$"},
+      "description": "Older subjects whose review this subject answers: ID for a subject in the same package, or PACKAGE/ID."
     },
     "answered_at": {"type": "string", "description": "Time the answer was written (ISO 8601). diffdesk add sets it with answers. Without it, diffdesk uses the time the file was last changed."}
   }

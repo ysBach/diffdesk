@@ -26,6 +26,7 @@ from .index import (
     STATUSES,
     Index,
     Snapshot,
+    answer_key,
     check_name,
     line_comments_by_subject,
     parse_subject,
@@ -351,10 +352,10 @@ def create_subject(
     tags : iterable of str, optional
         Free labels.
     answers : iterable of str, optional
-        IDs of older subjects whose review this subject answers. Each ID must
-        be a subject of the review root, in `package` or, if not there, in
-        any package. With at least one ID, the subject also gets
-        ``answered_at``, the current time.
+        Older subjects whose review this subject answers: ``ID`` for a
+        subject in the package of the new subject, or ``PACKAGE/ID``. Each
+        must be a subject of the review root. With at least one entry, the
+        subject also gets ``answered_at``, the current time.
     force : bool, optional
         Replace the subject file if it exists. Default: `False`.
 
@@ -370,7 +371,7 @@ def create_subject(
     InvalidInput
         If an argument is not valid, `repo` is not inside a git work tree, a
         revision is not a commit, the file would be outside the review root,
-        an ID in `answers` is not a subject or is the subject itself, or the
+        an entry of `answers` names no subject or the subject itself, or the
         subject does not match ``subject.schema.json``.
     FileNotFoundError
         If the review root does not exist.
@@ -408,9 +409,10 @@ def create_subject(
         raise InvalidInput(f"Subject file would be outside the review root: {target}")
     if target.exists() and not force:
         raise FileExistsError(f"Subject file exists: {target}. Use --force to replace it.")
-    answer_ids = [check_name(a, "subject ID in answers") for a in answers or ()]
-    if sid in answer_ids:
-        raise InvalidInput(f"Subject {sid!r} cannot answer itself")
+    answer_entries = list(dict.fromkeys(answers or ()))
+    answer_keys = [answer_key(a, package) for a in answer_entries]
+    if (package, sid) in answer_keys:
+        raise InvalidInput(f"Subject {package}/{sid} cannot answer itself")
     known: set[tuple[str, str]] = set()
     for path in subject_files(config.subjects):
         if path.resolve() == target:
@@ -423,7 +425,7 @@ def create_subject(
         if other.key == (package, sid):
             raise FileExistsError(f"{path} already holds subject {sid!r} of package {package!r}")
         known.add(other.key)
-    unknown = [a for a in answer_ids if not any(key[1] == a for key in known)]
+    unknown = [f"{p}/{i}" for p, i in answer_keys if (p, i) not in known]
     if unknown:
         raise InvalidInput(f"No subject to answer in {config.root}: {', '.join(unknown)}")
 
@@ -451,8 +453,8 @@ def create_subject(
         subject["branch"] = branch
     if tags:
         subject["tags"] = list(tags)
-    if answer_ids:
-        subject["answers"] = list(dict.fromkeys(answer_ids))
+    if answer_entries:
+        subject["answers"] = answer_entries
         subject["answered_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     errors = schema_errors(subject, schema, schema, "$")

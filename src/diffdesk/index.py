@@ -76,6 +76,37 @@ def check_name(value: Any, what: str) -> str:
     return value
 
 
+def answer_key(entry: Any, package: str) -> Key:
+    """Return the subject that one entry of an ``answers`` field names.
+
+    Parameters
+    ----------
+    entry : Any
+        ``ID`` (a subject in `package`) or ``PACKAGE/ID``.
+    package : str
+        Package of the answering subject.
+
+    Returns
+    -------
+    tuple
+        ``(package, id)`` of the named subject.
+
+    Raises
+    ------
+    InvalidInput
+        If `entry` is not ``ID`` or ``PACKAGE/ID`` with valid names.
+    """
+    parts = entry.split("/") if isinstance(entry, str) else []
+    if len(parts) == 1:
+        return (package, check_name(parts[0], "subject ID in answers"))
+    if len(parts) == 2:
+        return (
+            check_name(parts[0], "package in answers"),
+            check_name(parts[1], "subject ID in answers"),
+        )
+    raise InvalidInput(f"Invalid entry in answers: {entry!r}; use ID or PACKAGE/ID")
+
+
 def write_atomic(path: Path, data: bytes) -> None:
     """Write `data` to `path` through a temporary file and ``os.replace``.
 
@@ -112,8 +143,8 @@ class Subject:
     """The fields of one subject file that the index needs.
 
     `branch` is the `branch` field of the file, or the branch resolved by
-    the index (see `Index`). `answers` holds the valid subject IDs of the
-    ``answers`` field, `answered_at` the ``answered_at`` field if it is a
+    the index (see `Index`). `answers` holds the valid entries (``ID`` or
+    ``PACKAGE/ID``) of the ``answers`` field, `answered_at` the ``answered_at`` field if it is a
     string, and `mtime_ns` the modification time of the file (set by `Index`).
     """
 
@@ -215,11 +246,17 @@ def parse_subject(path: Path, default_package: str) -> Subject:
         depends_on=[d for d in depends_on if isinstance(d, str)],
         extra={k: data.get(k) for k in ("priority", "origin", "recommended", "senior_verdict")},
         search=" ".join(w for w in words if isinstance(w, str)).lower(),
-        answers=[
-            a for a in answers if isinstance(a, str) and ID_PATTERN.fullmatch(a) and ".." not in a
-        ],
+        answers=[a for a in answers if _valid_answer(a, package)],
         answered_at=answered_at if isinstance(answered_at, str) else None,
     )
+
+
+def _valid_answer(entry: Any, package: str) -> bool:
+    try:
+        answer_key(entry, package)
+    except InvalidInput:
+        return False
+    return True
 
 
 @dataclass
