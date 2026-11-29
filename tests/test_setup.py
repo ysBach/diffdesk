@@ -60,9 +60,15 @@ def snapshot(folder: Path) -> dict[str, bytes]:
     }
 
 
-def setup(*args: str, capsys: pytest.CaptureFixture[str], code: int = 0) -> list[str]:
+def setup(
+    *args: str, capsys: pytest.CaptureFixture[str], code: int = 0, project: Path | None = None
+) -> list[str]:
+    """Run setup; check that the first line names the project folder; return the other lines."""
     assert main(["setup", *args]) == code
-    return capsys.readouterr().out.splitlines()
+    first, *rest = capsys.readouterr().out.splitlines()
+    assert first.startswith("project: ")
+    assert Path(first.removeprefix("project: ")) == (project or Path.cwd()).resolve()
+    return rest
 
 
 @pytest.mark.parametrize("tool", list(EXPECTED))
@@ -224,3 +230,60 @@ def test_setup_rejects_unknown_tool(project: Path) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["setup", "notepad"])
     assert exc.value.code == 2
+
+
+def test_setup_from_a_subfolder_writes_at_the_top_folder(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sub = project / "src" / "deep"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    setup("claude-code", "codex", capsys=capsys, project=project)
+    assert parse(project / ".mcp.json") == {"mcpServers": {"diffdesk": PLAIN}}
+    assert (project / ".codex" / "config.toml").is_file()
+    assert (project / ".agents" / "skills" / "diffdesk" / "SKILL.md").is_file()
+    assert (project / "review" / "diffdesk.toml").is_file()
+    assert [p.name for p in sub.iterdir()] == []
+
+    before = snapshot(project)
+    again = setup("claude-code", "codex", capsys=capsys, project=project)
+    assert snapshot(project) == before
+    assert all(line.startswith("left alone") for line in again[:5])
+
+
+def test_setup_project_option(
+    project: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    setup("devin", "--project", str(other), capsys=capsys, project=other)
+    assert (other / ".devin" / "mcp_config.json").is_file()
+    assert (other / "review" / "diffdesk.toml").is_file()
+    assert sorted(p.name for p in project.iterdir()) == [".git"]
+
+    assert main(["setup", "devin", "--project", str(tmp_path / "missing")]) == 1
+    assert "Project folder not found" in capsys.readouterr().err
+
+
+def test_setup_outside_git_uses_the_current_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.chdir(plain)
+    monkeypatch.delenv("DIFFDESK_ROOT", raising=False)
+    setup("grok", "--dry-run", capsys=capsys, project=plain)
+    assert list(plain.iterdir()) == []
+
+
+def test_setup_creates_no_root_outside_the_project(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    outside = tmp_path / "outside"
+    monkeypatch.setenv("DIFFDESK_ROOT", str(outside))
+    out = setup("devin", capsys=capsys)
+    assert f"not created {outside.resolve()} (review root outside the project folder)" in out
+    assert not outside.exists() and not (project / "review").exists()

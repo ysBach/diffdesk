@@ -222,11 +222,15 @@ A value that is not the absolute path of a folder makes the call fail.
 
 ### `diffdesk setup TOOL [TOOL ...]`
 
-Connects AI tools to diffdesk in the current folder, the project folder. For
-each tool, it adds a `diffdesk` MCP server to the project configuration file of
+Connects AI tools to diffdesk in the project folder: the folder given with
+`--project DIR`, else the top folder of the git work tree that holds the current
+folder, else the current folder. setup prints this folder first. For each tool,
+it adds a `diffdesk` MCP server to the project configuration file of
 the tool and copies the diffdesk skill file to `<skills folder>/diffdesk/SKILL.md`.
 If the review root that the [rule](#review-root) selects has no `diffdesk.toml`,
-it creates the root as `diffdesk init` does. It does not write user-level files.
+it creates the root as `diffdesk init` does. Every file that setup writes, and
+the review root that it creates, is below the project folder. setup does not
+create a root outside it, for example one that `DIFFDESK_ROOT` names.
 
 | Tool | MCP file | Entry | Skills folder |
 | --- | --- | --- | --- |

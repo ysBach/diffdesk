@@ -16,7 +16,7 @@ from .gitio import GitError, InvalidInput
 from .index import STATUSES
 from .mcp import serve_stdio
 from .server import DiffdeskServer
-from .setup_tools import SETUP_TOOLS, run_setup
+from .setup_tools import SETUP_TOOLS, project_folder, run_setup
 
 log = logging.getLogger(__name__)
 
@@ -231,6 +231,11 @@ def main(argv: list[str] | None = None) -> int:
         "setup", help="connect AI tools to diffdesk in the current project folder"
     )
     setup.add_argument(
+        "--project",
+        metavar="DIR",
+        help="project folder (default: top folder of the git work tree, else the current folder)",
+    )
+    setup.add_argument(
         "tools", nargs="+", choices=list(SETUP_TOOLS), metavar="TOOL", help=", ".join(SETUP_TOOLS)
     )
     setup.add_argument(
@@ -249,7 +254,8 @@ def main(argv: list[str] | None = None) -> int:
         return serve_stdio(args.root)
     try:
         if args.command == "setup":
-            return run_setup(args.tools, Path.cwd(), dry_run=args.dry_run)
+            project = project_folder(args.project, Path.cwd())
+            return run_setup(args.tools, project, dry_run=args.dry_run)
         root = resolve_root(args.root, Path.cwd(), create=args.command == "init")
         if args.command == "serve":
             return cmd_serve(root, args.host, args.port, args.open)

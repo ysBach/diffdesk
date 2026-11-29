@@ -3,8 +3,7 @@
 For each tool, setup adds a ``diffdesk`` entry to the MCP configuration file
 that the tool reads in the project, and copies the Agent Skills file into the
 skills folder that the tool reads. It also creates the review root if the
-project has none. It writes only inside the project folder, except for a
-review root that ``DIFFDESK_ROOT`` names.
+project has none. It writes only inside the project folder.
 """
 
 from __future__ import annotations
@@ -17,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import gitio
 from .agent import init_root, skill_path
 from .config import CONFIG_NAME, resolve_root
 from .index import write_atomic
@@ -226,6 +226,28 @@ def _shown(path: Path, project: Path) -> str:
     return path.relative_to(project).as_posix() if path.is_relative_to(project) else str(path)
 
 
+def project_folder(arg: str | None, cwd: Path) -> Path:
+    """Return the project folder of ``diffdesk setup``.
+
+    Parameters
+    ----------
+    arg : str or None
+        The folder given with ``--project``, if any.
+    cwd : Path
+        The current folder.
+
+    Returns
+    -------
+    Path
+        `arg` if it is given, else the top folder of the git work tree that
+        holds `cwd`, else `cwd`.
+    """
+    if arg:
+        return Path(arg)
+    top = gitio.toplevel(str(cwd))
+    return Path(top) if top else cwd
+
+
 def run_setup(tools: list[str], project: Path, *, dry_run: bool = False) -> int:
     """Connect AI tools to diffdesk in a project folder and print what changed.
 
@@ -235,15 +257,16 @@ def run_setup(tools: list[str], project: Path, *, dry_run: bool = False) -> int:
     other content and its key order. An existing ``diffdesk`` entry or skill
     file is left alone, so a second run changes nothing. A file that does not
     parse is not written; setup prints the text to add by hand. If the review
-    root that ``config.resolve_root`` selects has no ``diffdesk.toml``, setup
-    creates it with ``agent.init_root``.
+    root that ``config.resolve_root`` selects has no ``diffdesk.toml`` and is
+    inside the project folder, setup creates it with ``agent.init_root``.
 
     Parameters
     ----------
     tools : list of str
         Names from `SETUP_TOOLS`.
     project : Path
-        The project folder.
+        The project folder (see `project_folder`). Every file goes below it,
+        and so does the review root if setup creates it.
     dry_run : bool, optional
         Print what would change and write nothing. Default: `False`.
 
@@ -254,10 +277,15 @@ def run_setup(tools: list[str], project: Path, *, dry_run: bool = False) -> int:
 
     Raises
     ------
+    NotADirectoryError
+        If `project` is not a folder.
     OSError
         If a file cannot be read or written.
     """
     project = project.resolve()
+    if not project.is_dir():
+        raise NotADirectoryError(f"Project folder not found: {project}")
+    print(f"project: {project}")
     if shutil.which("diffdesk"):
         command, args = "diffdesk", ["mcp"]
     else:
@@ -302,9 +330,11 @@ def run_setup(tools: list[str], project: Path, *, dry_run: bool = False) -> int:
             if not dry_run:
                 write_atomic(skill, skill_path().read_bytes())
 
-    root = resolve_root(None, project, create=True)
+    root = resolve_root(None, project, create=True).resolve()
     if (root / CONFIG_NAME).is_file():
         print(f"left alone {_shown(root, project)} (review root)")
+    elif not root.is_relative_to(project):
+        print(f"not created {root} (review root outside the project folder)")
     elif dry_run:
         print(f"would create {_shown(root, project)} (review root, as diffdesk init does)")
     else:
