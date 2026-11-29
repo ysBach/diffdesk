@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import threading
 from pathlib import Path
@@ -180,6 +181,26 @@ def test_config_values(tmp_path: Path) -> None:
 def test_config_rejects_bad_values(tmp_path: Path, text: str) -> None:
     (tmp_path / "diffdesk.toml").write_text(text)
     with pytest.raises(ConfigError):
+        load_config(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("paths", "message"),
+    [
+        ('sent = "reviews.json"', "reviews and sent name the same path"),
+        ('sent = "Reviews.json"', "reviews and sent name the same path"),
+        ('edits = "subjects"', "subjects and edits name the same path"),
+        (
+            'reviews = "subjects/r.json"',
+            "reviews ('subjects/r.json') is inside the folder of subjects",
+        ),
+        ('cache = "edits/c"', "cache ('edits/c') is inside the folder of edits"),
+        ('subjects = "."', "is inside the folder of subjects"),
+    ],
+)
+def test_config_rejects_overlapping_paths(tmp_path: Path, paths: str, message: str) -> None:
+    (tmp_path / "diffdesk.toml").write_text(f"[paths]\n{paths}\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match=re.escape(message)):
         load_config(tmp_path)
 
 

@@ -26,6 +26,9 @@ DEFAULT_PATHS = {
     "edits": "edits",
     "cache": ".diffdesk-cache",
 }
+# Keys of DEFAULT_PATHS that name a file, and keys that name a folder.
+FILE_PATH_KEYS = ("reviews", "line_comments", "sent")
+FOLDER_PATH_KEYS = ("subjects", "edits", "cache")
 DEFAULT_UI: dict[str, Any] = {"theme": "system", "editor": "codemirror"}
 
 
@@ -248,6 +251,33 @@ def _rel_path(key: str, value: Any) -> PurePosixPath:
     return pure
 
 
+def _check_path_overlap(rel: dict[str, PurePosixPath]) -> None:
+    """Raise if two ``[paths]`` keys name the same path, or a path is inside a folder key.
+
+    Names are compared without case, because many file systems ignore case.
+
+    Raises
+    ------
+    ConfigError
+        If two keys name the same file or folder, or a file key or another
+        folder key is inside a folder key.
+    """
+    parts = {key: tuple(p.casefold() for p in value.parts) for key, value in rel.items()}
+    keys = list(rel)
+    for i, a in enumerate(keys):
+        for b in keys[i + 1 :]:
+            if parts[a] == parts[b]:
+                raise ConfigError(f"[paths] {a} and {b} name the same path: {rel[a].as_posix()!r}")
+    for folder in FOLDER_PATH_KEYS:
+        for key in keys:
+            n = len(parts[folder])
+            if key != folder and len(parts[key]) > n and parts[key][:n] == parts[folder]:
+                raise ConfigError(
+                    f"[paths] {key} ({rel[key].as_posix()!r}) is inside the folder of "
+                    f"{folder} ({rel[folder].as_posix()!r})"
+                )
+
+
 def _str_list(where: str, value: Any) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise ConfigError(f"{where} must be a list of strings: {value!r}")
@@ -270,8 +300,9 @@ def load_config(root: Path) -> Config:
     Raises
     ------
     ConfigError
-        If the file is not valid TOML, a value has the wrong type, or a path
-        is absolute or contains ``..``.
+        If the file is not valid TOML, a value has the wrong type, a path
+        is absolute or contains ``..``, two ``[paths]`` keys name the same
+        path, or a path is inside the folder of another key.
     """
     root = root.resolve()
     data: dict[str, Any] = {}
@@ -290,10 +321,12 @@ def load_config(root: Path) -> Config:
     paths_table = data.get("paths", {})
     if not isinstance(paths_table, dict):
         raise ConfigError("[paths] must be a table")
-    paths = {
-        key: root / _rel_path(key, paths_table.get(key, default))
+    rel = {
+        key: _rel_path(key, paths_table.get(key, default))
         for key, default in DEFAULT_PATHS.items()
     }
+    _check_path_overlap(rel)
+    paths = {key: root / value for key, value in rel.items()}
 
     packages_table = data.get("packages", {})
     if not isinstance(packages_table, dict):
