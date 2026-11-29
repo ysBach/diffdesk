@@ -1,10 +1,11 @@
 // Subject header, Why panel, Details table and last verdict line.
-import { $, h, inlineCode, statusBadge } from './dom.js';
+import { $, h, inlineCode, statusBadge, timeEl } from './dom.js';
+import * as settings from './settings.js';
 
 const KNOWN = new Set([
   'id', 'package', 'title', 'priority', 'origin', 'recommended', 'decisions', 'summary', 'why', 'refs',
   'repo', 'base', 'head', 'files', 'tests', 'senior_verdict', 'branch', 'order', 'depends_on', 'tags',
-  'review', 'status', 'edited',
+  'review', 'status', 'edited', 'line_comments',
 ]);
 const RECOMMENDED = { accept: 'Accept', reject: 'Reject', 'user-decision': 'Your decision' };
 export const VERDICT = { accept: 'Accepted', reject: 'Rejected', change: 'Change requested' };
@@ -83,11 +84,10 @@ export function renderLastVerdict(s) {
     box.textContent = 'No verdict yet.';
     return;
   }
-  const when = r.at ? new Date(r.at).toLocaleString() : '';
   const earlier = r.history_count > 1 ? ` (${r.history_count - 1} earlier)` : '';
   box.replaceChildren(
     'Last verdict: ', h('b', { text: VERDICT[r.verdict] || r.verdict }),
-    when ? `, ${when}` : '', earlier,
+    r.at ? ', ' : '', r.at ? timeEl(r.at, settings.get('date_format')) : '', earlier,
     r.comment ? h('div', { class: 'comment-text', text: `Comment: ${r.comment}` }) : '',
   );
 }

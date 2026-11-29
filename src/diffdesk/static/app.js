@@ -336,6 +336,7 @@ settings.onChange((keys) => {
     if (state.view === 'flow' && state.flow?.data) state.flow.render();
   }
   if (keys.some((k) => k === 'theme' || k === 'accent' || k === 'ui_font_size')) state.treemap?.redraw();
+  if (keys.includes('date_format') && state.current) renderLastVerdict(state.current);
   diff.applySettings(keys);
 });
 

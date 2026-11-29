@@ -42,6 +42,11 @@ export const FIELDS = [
     key: 'reduced_motion', label: 'Motion', type: 'select', def: 'system',
     options: [['system', 'Follow the system'], ['reduce', 'Reduce motion'], ['allow', 'Allow motion']],
   },
+  {
+    key: 'date_format', label: 'Date format', type: 'select', def: 'iso',
+    options: [['iso', 'ISO 8601 (YYYY-MM-DD HH:MM)'], ['locale', 'Browser locale']],
+    help: 'Times are in your time zone. Point at a time to see it in full, with the UTC offset.',
+  },
 ];
 
 export const SHORTCUTS = [

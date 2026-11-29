@@ -68,6 +68,25 @@ export function reviewedOf(node) {
   return (node.total || 0) - (node.by_status?.pending || 0);
 }
 
+const pad = (n) => String(n).padStart(2, '0');
+
+/**
+ * A time from the server, in the browser's time zone.
+ *
+ * `format` 'iso' shows `YYYY-MM-DD HH:MM` (24-hour); 'locale' uses the browser locale. The tooltip
+ * holds the full ISO 8601 time with the UTC offset. Text that is not a time is shown unchanged.
+ */
+export function timeEl(at, format) {
+  const d = new Date(at);
+  if (!at || Number.isNaN(d.getTime())) return document.createTextNode(String(at ?? ''));
+  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const offset = -d.getTimezoneOffset();
+  const zone = `${offset < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+  const full = `${date}T${time}:${pad(d.getSeconds())}${zone}`;
+  return h('time', { datetime: full, title: full, text: format === 'locale' ? d.toLocaleString() : `${date} ${time}` });
+}
+
 /** Schedule `fn` for the next animation frame; repeated calls in one frame run it once. */
 export function frameOnce(fn) {
   let pending = false;
