@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Repo, write_subject
+from conftest import Client, Repo, write_subject
 
 from diffdesk.agent import collect_reviews
 from diffdesk.cli import main
@@ -154,3 +154,78 @@ def test_reviews_waiting_filter(
     lines = [line.split() for line in capsys.readouterr().out.splitlines()]
     assert lines[0] == ["STATUS", "AGENT", "SUBJECT", "EDITS", "AT", "TITLE"]
     assert ["change", "answered", "beta/B-1", "0", T0, "Beta", "one"] in lines
+
+
+def test_prompt_and_sent_endpoints(client: Client, root: Path, repo: Repo) -> None:
+    c = repo.commits
+    empty = client.request("GET", "/api/prompt").json()
+    assert empty == {"text": "", "subjects": []}
+    review = {"id": "A-3", "verdict": "change", "comment": "Rename x to count."}
+    assert client.request("POST", "/api/review", review).status == 200
+    line = {"id": "A-3", "path": "a.py", "side": "head", "line": 4, "text": "Say why four"}
+    assert client.request("POST", "/api/line-comment", line).status == 200
+    edit = {"id": "A-3", "path": "a.py", "content": "one\n2\nthree\n4\n"}
+    assert client.request("POST", "/api/edit", edit).status == 200
+    line = {"id": "B-1", "path": "b.txt", "side": "head", "line": 1, "text": "Keep x"}
+    assert client.request("POST", "/api/line-comment", line).status == 200
+
+    meta = client.request("GET", "/api/meta").json()
+    assert meta["counts"]["by_agent_state"] == {"waiting": 2, "sent": 0, "answered": 0}
+    items = client.request("GET", "/api/subjects?package=alpha").json()["items"]
+    assert {i["id"]: i["agent_state"] for i in items} == {
+        "A-note": None,
+        "A-12": None,
+        "A-3": "waiting",
+        "A-2": None,
+    }
+
+    res = client.request("GET", "/api/prompt").json()
+    assert res["subjects"] == [{"id": "A-3", "package": "alpha"}, {"id": "B-1", "package": "beta"}]
+    text = res["text"]
+    review_root = str(root.resolve())
+    for part in [
+        f"Review root (the folder that holds the subjects and the reviews): {review_root}",
+        f"Project folder (git work tree): {repo.path}",
+        "## Subject A-3 (package alpha): Third",
+        f"- Commits: {c[1]}..{c[2]}",
+        "- Verdict: change, at ",
+        "- Comment: Rename x to count.",
+        f"  - a.py, side head (new code), line 4, commit {c[2]}",
+        "    Line text: four",
+        "    Comment: Say why four",
+        f"  - a.py: {root.resolve() / 'edits' / 'alpha' / 'A-3' / 'a.py'}",
+        "## Subject B-1 (package beta): Beta one",
+        "- Verdict: none yet",
+        f"  - b.txt, side head (new code), line 1, commit {c[1]}",
+        "--package alpha --commit NEW-SHA --id NEW-ID --title TITLE --answers A-3 --why-file -",
+        "--answers B-1",
+        "4. Run: diffdesk validate ",
+    ]:
+        assert part in text, part
+
+    one = client.request("GET", "/api/prompt?id=B-1").json()
+    assert one["subjects"] == [{"id": "B-1", "package": "beta"}]
+    assert "Subject A-3" not in one["text"]
+    # A subject with nothing to send, or an ambiguous ID, is refused.
+    assert client.request("GET", "/api/prompt?id=A-12").status == 400
+    assert client.request("GET", "/api/prompt?id=DUP").status == 400
+    assert client.request("GET", "/api/prompt?id=NOPE").status == 404
+
+    assert client.request("POST", "/api/sent", {"subjects": []}).status == 400
+    assert client.request("POST", "/api/sent", {"subjects": "A-3"}).status == 400
+    sent = client.request("POST", "/api/sent", {"subjects": res["subjects"]}).json()["sent"]
+    assert [(s["id"], s["package"]) for s in sent] == [("A-3", "alpha"), ("B-1", "beta")]
+    meta = client.request("GET", "/api/meta").json()
+    assert meta["counts"]["by_agent_state"] == {"waiting": 0, "sent": 2, "answered": 0}
+    a3 = client.request("GET", "/api/subject?id=A-3").json()
+    assert (a3["agent_state"], a3["sent_at"], a3["answered_by"]) == ("sent", sent[0]["at"], [])
+
+    # A new verdict on A-3 makes it wait again; B-1 stays sent.
+    review = {"id": "A-3", "verdict": "reject", "comment": "Start again."}
+    assert client.request("POST", "/api/review", review).status == 200
+    states = {
+        (i["package"], i["id"]): i["agent_state"] for i in collect_reviews(load_config(root))
+    }
+    assert (states["alpha", "A-3"], states["beta", "B-1"]) == ("waiting", "sent")
+    stored = json.loads((root / "sent.json").read_text(encoding="utf-8"))
+    assert [(r["package"], r["id"]) for r in stored] == [("alpha", "A-3"), ("beta", "B-1")]

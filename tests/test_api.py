@@ -21,6 +21,7 @@ LIGHT_KEYS = {
     "recommended",
     "senior_verdict",
     "status",
+    "agent_state",
     "edited",
     "order",
     "files_count",
@@ -50,6 +51,7 @@ def test_meta(client: Client, root: Path) -> None:
     assert meta["counts"] == {
         "total": 7,
         "by_status": {"pending": 7, "accepted": 0, "rejected": 0, "change": 0},
+        "by_agent_state": {"waiting": 0, "sent": 0, "answered": 0},
     }
 
 

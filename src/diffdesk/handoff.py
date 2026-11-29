@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
-from .index import Key, Snapshot, Subject
+from .index import Key, Snapshot, Subject, write_atomic
 
 AGENT_STATES = ("waiting", "sent", "answered")
 # States in which the agent still has to act.
@@ -98,6 +98,59 @@ def read_sent(path: Path) -> dict[Key, dict[str, Any]]:
         and isinstance(rec.get("package"), str)
         and isinstance(rec.get("id"), str)
     }
+
+
+def write_sent(
+    config: Config,
+    snap: Snapshot,
+    keys: list[Key],
+    line_comments: dict[Key, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Record that the reviews of `keys` were copied or run for an agent now.
+
+    Each record replaces the earlier record of its subject in the sent file.
+    The caller must keep other writers of the sent file out while this runs.
+
+    Parameters
+    ----------
+    config : Config
+        Settings of the review root.
+    snap : Snapshot
+        The subjects and their review records.
+    keys : list of tuple
+        ``(package, id)`` of each subject that was sent.
+    line_comments : dict
+        Line comments per subject, from ``index.line_comments_by_subject``.
+
+    Returns
+    -------
+    list of dict
+        The new records: ``{id, package, at, basis}``.
+
+    Raises
+    ------
+    ValueError
+        If the sent file is not valid JSON or does not hold a list.
+    """
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    new = [
+        {
+            "id": sid,
+            "package": package,
+            "at": now,
+            "basis": review_basis(
+                snap.review.get((package, sid)),
+                snap.history_count.get((package, sid), 0),
+                line_comments.get((package, sid), []),
+            ),
+        }
+        for package, sid in dict.fromkeys(keys)
+    ]
+    records = read_sent(config.sent)
+    records.update({(rec["package"], rec["id"]): rec for rec in new})
+    data = json.dumps(list(records.values()), indent=2, ensure_ascii=False) + "\n"
+    write_atomic(config.sent, data.encode())
+    return new
 
 
 def answer_time(subject: Subject) -> float:

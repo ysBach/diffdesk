@@ -3,7 +3,8 @@
 Only the Python standard library is used. The server binds 127.0.0.1 by
 default, accepts only requests whose ``Host`` header names the bound address,
 checks ``Origin`` and ``Sec-Fetch-Site`` on writes, and writes only to the
-reviews file, the line comments file and the edits folder of the review root.
+reviews file, the line comments file, the sent file, the edits folder and the
+cache folder of the review root.
 """
 
 from __future__ import annotations
@@ -25,13 +26,16 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, gitio
+from .agent import collect_reviews
 from .config import Config
 from .gitio import GitError, InvalidInput, Numstat
+from .handoff import AGENT_STATES, agent_states, build_prompt, read_sent, write_sent
 from .index import (
     SIDES,
     STATUSES,
     VERDICT_STATUS,
     Index,
+    Key,
     NotFound,
     Snapshot,
     Subject,
@@ -210,6 +214,7 @@ class DiffdeskServer(ThreadingHTTPServer):
         self.index = Index(config)
         self.reviews_lock = threading.Lock()
         self.line_comments_lock = threading.Lock()
+        self.sent_lock = threading.Lock()
         self.edits_lock = threading.Lock()
         self.gzip_cache: dict[Path, tuple[int, int, bytes]] = {}
         bound = self.server_address[1]
@@ -220,11 +225,20 @@ class DiffdeskServer(ThreadingHTTPServer):
 
     # ---- read endpoints -------------------------------------------------
 
+    def agent_states(self, snap: Snapshot) -> dict[Key, dict[str, Any]]:
+        """Return the agent state of every subject, read from the files now."""
+        line_comments = line_comments_by_subject(self.config.line_comments)
+        return agent_states(snap, line_comments, read_sent(self.config.sent))
+
     def meta(self) -> dict[str, Any]:
         """Return ``GET /api/meta``."""
         snap = self.index.snapshot()
         names = sorted({*self.config.packages, *(s.package for s in snap.subjects)})
         counts = _counts(snap.subjects, snap)
+        by_agent_state = dict.fromkeys(AGENT_STATES, 0)
+        for state in self.agent_states(snap).values():
+            if state["agent_state"] is not None:
+                by_agent_state[state["agent_state"]] += 1
         return {
             "name": "diffdesk",
             "version": __version__,
@@ -232,7 +246,11 @@ class DiffdeskServer(ThreadingHTTPServer):
             "root": str(self.config.root),
             "packages": {n: {"depends_on": self.config.packages.get(n, [])} for n in names},
             "ui_defaults": self.config.ui,
-            "counts": {"total": counts["total"], "by_status": counts["by_status"]},
+            "counts": {
+                "total": counts["total"],
+                "by_status": counts["by_status"],
+                "by_agent_state": by_agent_state,
+            },
         }
 
     def tree(self) -> list[dict[str, Any]]:
@@ -259,7 +277,9 @@ class DiffdeskServer(ThreadingHTTPServer):
         snap.memo["tree"] = out
         return out
 
-    def light(self, s: Subject, snap: Snapshot, counts: Numstat | None) -> dict[str, Any]:
+    def light(
+        self, s: Subject, snap: Snapshot, counts: Numstat | None, agent_state: str | None
+    ) -> dict[str, Any]:
         """Return the light form of a subject used in lists."""
         files_count, added, deleted = _lines(s, counts)
         return {
@@ -269,6 +289,7 @@ class DiffdeskServer(ThreadingHTTPServer):
             "title": s.title,
             **s.extra,
             "status": snap.status[s.key],
+            "agent_state": agent_state,
             "edited": s.key in snap.edited,
             "order": s.order,
             "files_count": files_count,
@@ -295,9 +316,12 @@ class DiffdeskServer(ThreadingHTTPServer):
         ]
         page = items[offset : offset + limit]
         counts = self.index.numstat(page)
+        states = self.agent_states(snap)
         return {
             "total": len(items),
-            "items": [self.light(s, snap, counts.get(s.key)) for s in page],
+            "items": [
+                self.light(s, snap, counts.get(s.key), states[s.key]["agent_state"]) for s in page
+            ],
         }
 
     def subject(self, query: dict[str, list[str]]) -> dict[str, Any]:
@@ -329,6 +353,7 @@ class DiffdeskServer(ThreadingHTTPServer):
             package=s.package,
             branch=s.branch,
             status=snap.status[s.key],
+            **self.agent_states(snap)[s.key],
             edited=s.key in snap.edited,
             review={
                 "verdict": rec.get("verdict"),
@@ -361,8 +386,55 @@ class DiffdeskServer(ThreadingHTTPServer):
             order = order[i + 1 :] + order[:i]
         for s in order:
             if not statuses or snap.status[s.key] in statuses:
-                return {"item": self.light(s, snap, self.index.numstat([s]).get(s.key))}
+                counts = self.index.numstat([s]).get(s.key)
+                state = self.agent_states(snap)[s.key]["agent_state"]
+                return {"item": self.light(s, snap, counts, state)}
         return {"item": None}
+
+    def prompt_items(
+        self, snap: Snapshot, ids: list[str], package: str | None
+    ) -> list[dict[str, Any]]:
+        """Return the review items that a prompt covers.
+
+        Parameters
+        ----------
+        snap : Snapshot
+            The current snapshot.
+        ids : list of str
+            Subject IDs. Empty: every subject whose agent state is
+            ``waiting`` or ``sent``.
+        package : str or None
+            Package of every ID, needed if an ID is used in more than one package.
+
+        Raises
+        ------
+        InvalidInput
+            If an ID is not valid or not unique, or a named subject has no
+            verdict, no line comment and no edit.
+        NotFound
+            If no subject matches an ID.
+        """
+        if not ids:
+            return collect_reviews(self.config, waiting=True, snapshot=snap)
+        keys = list(dict.fromkeys(snap.find(sid, package).key for sid in ids))
+        items = {(i["package"], i["id"]): i for i in collect_reviews(self.config, snapshot=snap)}
+        chosen = [items[key] for key in keys]
+        for item in chosen:
+            if item["verdict"] is None and not item["line_comments"] and not item["edits"]:
+                raise InvalidInput(
+                    f"Subject {item['id']} has no verdict, line comment or edit to send"
+                )
+        return chosen
+
+    def prompt(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Return ``GET /api/prompt``: the prompt for an agent and the subjects it covers."""
+        snap = self.index.snapshot()
+        ids = [v for v in query.get("id", []) if v]
+        items = self.prompt_items(snap, ids, _param(query, "package") or None)
+        return {
+            "text": build_prompt(self.config, items),
+            "subjects": [{"id": i["id"], "package": i["package"]} for i in items],
+        }
 
     def flow(self) -> dict[str, Any]:
         """Return ``GET /api/flow``: package nodes and ``[package, dependency]`` edges."""
@@ -588,6 +660,35 @@ class DiffdeskServer(ThreadingHTTPServer):
         text = blob.decode("utf-8", errors="replace").split("\n")[line - 1].removesuffix("\r")
         return {"path": path, "side": side, "line": line, "line_text": text, "commit": commit}
 
+    def subject_keys(self, snap: Snapshot, body: dict[str, Any]) -> list[Key]:
+        """Return the keys of the subjects listed in ``body["subjects"]``.
+
+        Raises
+        ------
+        InvalidInput
+            If ``subjects`` is not a list of ``{id, package?}`` objects, or an
+            ID is not valid or not unique.
+        NotFound
+            If no subject matches an entry.
+        """
+        entries = body.get("subjects")
+        if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+            raise InvalidInput("'subjects' must be a list of objects {id, package}")
+        return list(dict.fromkeys(snap.find(e.get("id"), e.get("package")).key for e in entries))
+
+    def mark_sent(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Record that the person copied the prompt of the listed subjects (``POST /api/sent``)."""
+        snap = self.index.snapshot()
+        keys = self.subject_keys(snap, body)
+        if not keys:
+            raise InvalidInput("'subjects' must not be empty")
+        with self.sent_lock:
+            records = write_sent(
+                self.config, snap, keys, line_comments_by_subject(self.config.line_comments)
+            )
+        log.info("sent: %s", ", ".join(f"{r['package']}/{r['id']}" for r in records))
+        return {"sent": [{k: r[k] for k in ("id", "package", "at")} for r in records]}
+
     def save_line_comment(self, body: dict[str, Any]) -> dict[str, Any]:
         """Add, change or remove one line comment of a subject.
 
@@ -808,6 +909,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, srv.treemap(query))
             elif url.path == "/api/next":
                 self.send_json(HTTPStatus.OK, srv.next_subject(query))
+            elif url.path == "/api/prompt":
+                self.send_json(HTTPStatus.OK, srv.prompt(query))
             elif url.path == "/api/diff":
                 s, path, mode, context, ignore_space, immutable, etag = srv.diff_request(query)
                 cache = IMMUTABLE if immutable else REVALIDATE
@@ -862,12 +965,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, self.server.save_edit(body))
             elif url.path == "/api/line-comment":
                 self.send_json(HTTPStatus.OK, self.server.save_line_comment(body))
+            elif url.path == "/api/sent":
+                self.send_json(HTTPStatus.OK, self.server.mark_sent(body))
             else:
                 raise NotFound(f"Unknown endpoint {url.path}")
         except InvalidInput as exc:
             self.send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
         except NotFound as exc:
             self.send_error_json(HTTPStatus.NOT_FOUND, str(exc))
+        except Conflict as exc:
+            self.send_error_json(HTTPStatus.CONFLICT, str(exc))
         except (GitError, OSError, ValueError) as exc:
             log.exception("POST %s failed", url.path)
             self.send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
