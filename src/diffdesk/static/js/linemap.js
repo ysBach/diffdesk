@@ -6,7 +6,7 @@ const MERGE_DEFAULT_SCAN_LIMIT = 500;
 // One UTF-16 code unit per distinct line, without the surrogate range D800-DFFF.
 const MAX_DISTINCT_LINES = 0x10000 - 0x800;
 
-const IDENTITY = { aToB: (n) => ({ line: n, exact: true }), bToA: (n) => ({ line: n, exact: true }) };
+const IDENTITY = { aToB: (n) => ({ line: n, exact: true }), bToA: (n) => ({ line: n, exact: true }), near: () => false };
 
 /** Split `text` into lines as the editors do: at CRLF, CR or LF. */
 export function splitLines(text) {
@@ -69,8 +69,10 @@ function through(changes, n, from, to, size) {
 /**
  * Map 1-based line numbers between texts `a` and `b`.
  *
- * Returns `{aToB, bToA}`. Each function returns `{line, exact}`. `exact` is false when the line is
- * inside a changed block; `line` is then the first line of that block on the other side.
+ * Returns `{aToB, bToA, near}`. `aToB` and `bToA` return `{line, exact}`. `exact` is false when the
+ * line is inside a changed block; `line` is then the first line of that block on the other side.
+ * `near(side, n, context)` is true when line `n` of side 'A' or 'B' is at most `context` lines
+ * from a changed block.
  */
 export async function lineMapper(a, b) {
   if (a === b) return IDENTITY;
@@ -80,5 +82,6 @@ export async function lineMapper(a, b) {
   return {
     aToB: (n) => through(changes, n, 'A', 'B', lb.length),
     bToA: (n) => through(changes, n, 'B', 'A', la.length),
+    near: (side, n, context) => changes.some((c) => n - 1 >= c[`from${side}`] - context && n - 1 < c[`to${side}`] + context),
   };
 }

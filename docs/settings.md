@@ -390,9 +390,12 @@ Details:
   comment on a line. The right side can show your edit instead of the head
   text. Then a line of the right side gets the matching line number of the head
   commit, and a line that your edit changed takes no line comment. In hunk mode,
-  hunk header lines take no comment, and comments outside the shown hunks are
-  listed above the editor. In the inline layout, new comments go on the new
-  side, and comments on old lines show at the matching new line.
+  hunk header lines take no comment. A list above the editor shows the comments
+  that have no shown line: outside the shown hunks, more than "Context lines"
+  from a change while unchanged lines are folded, or made on other commits
+  (after the subject was pointed at new commits). In the inline layout, new
+  comments go on the new side, and comments on old lines show at the matching
+  new line.
 
 ### Security
 

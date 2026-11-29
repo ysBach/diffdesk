@@ -26,6 +26,7 @@ function languageOf(path) {
 const short = (sha) => (sha ? String(sha).slice(0, 10) : 'none');
 const lineCount = (f) => Math.max(Number(f.lines_base) || 0, Number(f.lines_head) || 0);
 const SIDE_LABEL = { base: 'Old side', head: 'New side' };
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export class DiffView {
   /**
@@ -308,6 +309,9 @@ export class DiffView {
     const doc = this.docFor(f);
     const modified = f.mode === 'full' ? editor.value() : doc.modified;
     const inline = settings.get('layout') === 'inline';
+    const folded = f.mode === 'full' && settings.get('collapse_unchanged');
+    const context = settings.get('context_lines');
+    const s = this.subject;
     const items = [];
     const outside = [];
     let headMap = null;
@@ -316,6 +320,12 @@ export class DiffView {
       let pane = c.side === 'base' ? 'a' : 'b';
       let line = c.line;
       let moved = false;
+      // A comment made before the subject was pointed at other commits has no place in this diff.
+      const sha = pane === 'a' ? s.base : s.head;
+      if (FULL_SHA.test(sha ?? '') && c.commit && c.commit !== sha) {
+        outside.push(c);
+        continue;
+      }
       if (f.mode === 'hunks') {
         const numbers = pane === 'a' ? f.excerpt.numbersA : f.excerpt.numbersB;
         line = numbers.indexOf(String(c.line)) + 1;
@@ -330,8 +340,14 @@ export class DiffView {
         outside.push(c);
         continue;
       }
+      if (folded || (pane === 'a' && inline)) baseMap ||= await lineMapper(doc.original, modified);
+      // Folding keeps `context` lines around each change. A line farther away can be folded,
+      // and then its comment would not show, so the list above the editor takes it.
+      if (folded && !baseMap.near(pane === 'a' ? 'A' : 'B', line, context)) {
+        outside.push(c);
+        continue;
+      }
       if (pane === 'a' && inline) {
-        baseMap ||= await lineMapper(doc.original, modified);
         line = baseMap.aToB(line).line;
         pane = 'b';
       }
@@ -340,7 +356,12 @@ export class DiffView {
     if (token !== this.token || editor !== this.editor) return;
     editor.setComments(items);
     this.outside.replaceChildren(...(outside.length
-      ? [h('div', { class: 'lc-outside-head', text: f.mode === 'hunks' ? 'Line comments outside the shown hunks:' : 'Line comments on lines that this file does not have now:' }),
+      ? [h('div', {
+        class: 'lc-outside-head',
+        text: f.mode === 'hunks'
+          ? 'Line comments outside the shown hunks, or on other commits:'
+          : 'Line comments on other commits, on folded lines, or on lines that this file does not have now:',
+      }),
         ...outside.map((c) => this.commentNode(c, false))]
       : []));
   }
