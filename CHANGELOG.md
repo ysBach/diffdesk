@@ -30,7 +30,9 @@
 
 - The skill file, the agent guide, the MCP instructions and the MCP prompt
   `apply-reviews` use the waiting filter and tell the agent to pass
-  `--answers OLD-ID`.
+  `--answers OLD-ID`. `diffdesk setup` does not replace a skill file that
+  exists. To get the new steps in a project set up with 0.2.0, delete
+  `<skills folder>/diffdesk/SKILL.md` and run `diffdesk setup TOOL` again.
 
 ## 0.2.0 (2026-11-29)
 
