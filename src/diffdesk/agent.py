@@ -60,6 +60,21 @@ _TYPES: dict[str, Any] = {
 }
 
 
+def skill_path() -> Path:
+    """Return the path of the Agent Skills file that ships with diffdesk.
+
+    The file is ``skill/SKILL.md`` inside the installed package. Its YAML
+    front matter gives the skill name ``diffdesk`` and says when an agent
+    should use it. The body gives the steps with the ``diffdesk`` commands.
+
+    Returns
+    -------
+    Path
+        Absolute path of ``SKILL.md``.
+    """
+    return PACKAGE_DIR / "skill" / "SKILL.md"
+
+
 def schema_errors(
     value: Any, schema: dict[str, Any], root: dict[str, Any], where: str
 ) -> list[str]:
