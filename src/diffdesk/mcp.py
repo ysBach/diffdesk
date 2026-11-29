@@ -8,6 +8,10 @@ The server supports both eras of the Model Context Protocol:
 - Revisions 2025-11-25 and 2025-06-18: the client opens with ``initialize``,
   and the negotiated version holds for the life of the process.
 
+The server offers tools and prompts. It declares both capabilities in the
+``server/discover`` result of 2026-07-28 and in the ``initialize`` result of
+the older revisions.
+
 Each message is one line of UTF-8 JSON. Standard output carries protocol
 messages only; logs go to standard error. The server exits at end of input.
 """
@@ -52,9 +56,11 @@ INTERNAL_ERROR = -32603
 UNSUPPORTED_VERSION = -32022
 
 SERVER_INFO = {"name": "diffdesk", "version": __version__}
-# Caching hints of 2026-07-28 for ``server/discover`` and ``tools/list``. The
-# answers change only when diffdesk is upgraded, and any positive time-to-live
-# would be an arbitrary number, so the server makes no freshness claim.
+CAPABILITIES = {"tools": {}, "prompts": {}}
+# Caching hints of 2026-07-28 for ``server/discover``, ``tools/list`` and
+# ``prompts/list``. The answers change only when diffdesk is upgraded, and any
+# positive time-to-live would be an arbitrary number, so the server makes no
+# freshness claim.
 CACHE_HINTS = {"ttlMs": 0, "cacheScope": "public"}
 
 INSTRUCTIONS = (
@@ -233,7 +239,7 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 TOOLS_BY_NAME = {tool["name"]: tool for tool in TOOLS}
-MODERN_METHODS = ("server/discover", "tools/list", "tools/call")
+MODERN_METHODS = ("server/discover", "tools/list", "tools/call", "prompts/list", "prompts/get")
 
 
 def _require_root(root: Path) -> None:
@@ -324,6 +330,116 @@ def _error(msg_id: Any, code: int, message: str, data: Any = None) -> dict[str, 
     if data is not None:
         error["data"] = data
     return {"jsonrpc": "2.0", "id": msg_id, "error": error}
+
+
+PROMPTS: list[dict[str, Any]] = [
+    {
+        "name": "add-subjects",
+        "title": "Send commits for review",
+        "description": "Write diffdesk subjects for my recent commits, so that I can review them.",
+        "arguments": [
+            {
+                "name": "commits",
+                "description": (
+                    "How many recent commits (for example 3), a commit range (for example "
+                    "main..HEAD) or one commit. Default: the last commit."
+                ),
+                "required": False,
+            }
+        ],
+    },
+    {
+        "name": "apply-reviews",
+        "title": "Apply the review results",
+        "description": (
+            "Read the review verdicts, do what each change or rejected verdict asks, "
+            "commit, and write a new subject that names the old ID."
+        ),
+    },
+]
+PROMPTS_BY_NAME = {prompt["name"]: prompt for prompt in PROMPTS}
+
+ADD_SUBJECTS_TEXT = """\
+Commits to send for review: {scope}. Write one diffdesk subject for each of \
+these commits, oldest first.
+
+1. If you have not read the diffdesk guide yet, call get_agent_guide.
+2. For each commit, call add_subject with commit set to the commit ID, a new id, \
+a title, a summary and a why. In why, use the headings of the guide: Problem, \
+Evidence, Fix logic, Test, Tradeoffs.
+3. If add_subject says that there is no review root, call init_review, then try again.
+4. Call validate_subjects and fix each problem that it reports.
+"""
+
+APPLY_REVIEWS_TEXT = """\
+Apply the diffdesk review results.
+
+1. Call list_reviews with statuses change and rejected. If the list is empty, \
+tell me that there is nothing to do, and stop.
+2. For each subject in the list, read comment and edits. An edit file holds the \
+full new content of one file, not a patch: compare it with that file at the \
+subject's head commit.
+3. Do what the comment and the edits ask, and make a new commit.
+4. Call add_subject for the new commit with a new id. Name the old subject id in why.
+5. Call validate_subjects and fix each problem that it reports.
+"""
+
+
+def _add_subjects_text(args: dict[str, str]) -> str:
+    value = args.get("commits", "").strip()
+    if value.isdecimal():
+        count = int(value)
+        if count < 1:
+            raise ProtocolError(INVALID_PARAMS, "Argument 'commits' must be 1 or more")
+        scope = "my last commit" if count == 1 else f"my last {count} commits"
+    elif ".." in value:
+        scope = f"the commits in the range {value}"
+    elif value:
+        scope = f"the commit {value}"
+    else:
+        scope = "my last commit"
+    return ADD_SUBJECTS_TEXT.format(scope=scope)
+
+
+PROMPT_TEXT: dict[str, Callable[[dict[str, str]], str]] = {
+    "add-subjects": _add_subjects_text,
+    "apply-reviews": lambda args: APPLY_REVIEWS_TEXT,
+}
+
+
+def _get_prompt(params: dict[str, Any]) -> dict[str, Any]:
+    """Return the result of ``prompts/get``: one user message with the prompt text.
+
+    Raises
+    ------
+    ProtocolError
+        If the name is unknown, or an argument is unknown, not a string or
+        not valid.
+    """
+    name = params.get("name")
+    args = params.get("arguments", {})
+    if (
+        not isinstance(name, str)
+        or not isinstance(args, dict)
+        or not all(isinstance(value, str) for value in args.values())
+    ):
+        raise ProtocolError(
+            INVALID_PARAMS,
+            "prompts/get needs 'name' (a string) and 'arguments' (an object of strings)",
+        )
+    prompt = PROMPTS_BY_NAME.get(name)
+    if prompt is None:
+        raise ProtocolError(INVALID_PARAMS, f"Unknown prompt: {name}")
+    unknown = sorted(set(args) - {arg["name"] for arg in prompt.get("arguments", [])})
+    if unknown:
+        raise ProtocolError(
+            INVALID_PARAMS, f"Unknown argument of prompt {name}: {', '.join(unknown)}"
+        )
+    text = PROMPT_TEXT[name](args)
+    return {
+        "description": prompt["description"],
+        "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
+    }
 
 
 class McpServer:
@@ -424,6 +540,10 @@ class McpServer:
             return {"tools": TOOLS}
         if method == "tools/call":
             return self._call(params)
+        if method == "prompts/list":
+            return {"prompts": PROMPTS}
+        if method == "prompts/get":
+            return _get_prompt(params)
         raise ProtocolError(METHOD_NOT_FOUND, f"Method not found: {method}")
 
     def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -436,7 +556,7 @@ class McpServer:
         log.info("initialize: client asked for %s, using %s", requested, self.legacy_version)
         return {
             "protocolVersion": self.legacy_version,
-            "capabilities": {"tools": {}},
+            "capabilities": CAPABILITIES,
             "serverInfo": SERVER_INFO,
             "instructions": INSTRUCTIONS,
         }
@@ -457,7 +577,7 @@ class McpServer:
         if method == "server/discover":
             result = {
                 "supportedVersions": list(MODERN_VERSIONS),
-                "capabilities": {"tools": {}},
+                "capabilities": CAPABILITIES,
                 "instructions": INSTRUCTIONS,
                 **CACHE_HINTS,
             }
@@ -465,6 +585,10 @@ class McpServer:
             result = {"tools": TOOLS, **CACHE_HINTS}
         elif method == "tools/call":
             result = self._call(params)
+        elif method == "prompts/list":
+            result = {"prompts": PROMPTS, **CACHE_HINTS}
+        elif method == "prompts/get":
+            result = _get_prompt(params)
         else:
             raise ProtocolError(METHOD_NOT_FOUND, f"Method not found: {method}")
         return {"resultType": "complete", **result, "_meta": {META_SERVER: SERVER_INFO}}

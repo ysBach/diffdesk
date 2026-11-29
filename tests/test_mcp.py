@@ -25,6 +25,7 @@ META = {
     "io.modelcontextprotocol/clientCapabilities": {},
 }
 REVISIONS = [MODERN, "2025-11-25", "2025-06-18"]
+PROMPT_NAMES = ["add-subjects", "apply-reviews"]
 TOOL_NAMES = ["init_review", "add_subject", "list_reviews", "get_agent_guide", "validate_subjects"]
 # Arbitrary limit, so that a server that does not answer fails the test
 # instead of blocking it.
@@ -154,7 +155,7 @@ def test_modern_discover_and_tools_list(start: Callable[..., Mcp], root: Path) -
     discover = server.request("server/discover", meta=META)["result"]
     assert discover["resultType"] == "complete"
     assert discover["supportedVersions"] == [MODERN]
-    assert discover["capabilities"] == {"tools": {}}
+    assert discover["capabilities"] == {"tools": {}, "prompts": {}}
     assert "get_agent_guide" in discover["instructions"]
     assert "new commit" in discover["instructions"]
     assert "call init_review first" in discover["instructions"]
@@ -208,7 +209,7 @@ def test_legacy_flow(start: Callable[..., Mcp], root: Path, requested: str, expe
     assert server.request("ping")["result"] == {}
     init = server.initialize(requested)
     assert init["protocolVersion"] == expected
-    assert init["capabilities"] == {"tools": {}}
+    assert init["capabilities"] == {"tools": {}, "prompts": {}}
     assert init["serverInfo"]["name"] == "diffdesk"
     assert "get_agent_guide" in init["instructions"]
 
@@ -226,8 +227,9 @@ def test_legacy_flow(start: Callable[..., Mcp], root: Path, requested: str, expe
 
 def test_requests_before_initialize(start: Callable[..., Mcp], root: Path) -> None:
     server = start("--root", str(root))
-    error = server.request("tools/list")["error"]
-    assert error["code"] == -32602 and "initialize" in error["message"]
+    for method in ("tools/list", "prompts/list", "prompts/get"):
+        error = server.request(method)["error"]
+        assert error["code"] == -32602 and "initialize" in error["message"]
     assert server.request("no/such/method")["error"]["code"] == -32601
     assert server.request("initialize", {"capabilities": {}})["error"]["code"] == -32602
     assert server.initialize()["protocolVersion"] == "2025-11-25"
@@ -402,4 +404,70 @@ def test_folder_without_review_root(start: Callable[..., Mcp], tmp_path: Path) -
     created = json.loads(text_of(server.call("init_review", {})))["created"]
     assert len(created) == 3
     assert server.call("list_reviews", {})["isError"] is False
+    assert server.close() == 0
+
+
+@pytest.mark.parametrize("version", REVISIONS)
+def test_prompts(start: Callable[..., Mcp], root: Path, version: str) -> None:
+    server = start("--root", str(root))
+    meta = open_session(server, version)
+    listed = server.request("prompts/list", meta=meta)["result"]
+    if version == MODERN:
+        assert (listed["resultType"], listed["ttlMs"], listed["cacheScope"]) == (
+            "complete",
+            0,
+            "public",
+        )
+        assert "io.modelcontextprotocol/serverInfo" in listed["_meta"]
+    else:
+        assert list(listed) == ["prompts"]
+    assert [prompt["name"] for prompt in listed["prompts"]] == PROMPT_NAMES
+    [add, apply] = listed["prompts"]
+    [argument] = add["arguments"]
+    assert (argument["name"], argument["required"]) == ("commits", False)
+    assert "arguments" not in apply
+    assert all(prompt["title"] and prompt["description"] for prompt in listed["prompts"])
+
+    def get(name: str, arguments: dict[str, Any] | None = None) -> str:
+        params: dict[str, Any] = {"name": name}
+        if arguments is not None:
+            params["arguments"] = arguments
+        result = server.request("prompts/get", params, meta)["result"]
+        if version == MODERN:
+            assert result["resultType"] == "complete"
+        else:
+            assert sorted(result) == ["description", "messages"]
+        [message] = result["messages"]
+        assert message["role"] == "user" and message["content"]["type"] == "text"
+        return message["content"]["text"]
+
+    scopes = [
+        (None, "my last commit"),
+        ({"commits": ""}, "my last commit"),
+        ({"commits": "1"}, "my last commit"),
+        ({"commits": " 3 "}, "my last 3 commits"),
+        ({"commits": "main..HEAD"}, "the commits in the range main..HEAD"),
+        ({"commits": "abc123"}, "the commit abc123"),
+    ]
+    for arguments, scope in scopes:
+        text = get("add-subjects", arguments)
+        assert text.startswith(f"Commits to send for review: {scope}. "), text
+        for name in ("get_agent_guide", "add_subject", "init_review", "validate_subjects"):
+            assert name in text
+    text = get("apply-reviews")
+    assert "list_reviews with statuses change and rejected" in text
+    assert "Name the old subject id in why" in text
+
+    errors = [
+        ({"name": "nope"}, "Unknown prompt: nope"),
+        ({"name": "add-subjects", "arguments": {"count": "3"}}, "Unknown argument"),
+        ({"name": "apply-reviews", "arguments": {"commits": "3"}}, "Unknown argument"),
+        ({"name": "add-subjects", "arguments": {"commits": "0"}}, "1 or more"),
+        ({"name": "add-subjects", "arguments": {"commits": 3}}, "object of strings"),
+        ({"name": "add-subjects", "arguments": ["3"]}, "object of strings"),
+        ({}, "needs 'name'"),
+    ]
+    for params, message in errors:
+        error = server.request("prompts/get", params, meta)["error"]
+        assert error["code"] == -32602 and message in error["message"], error
     assert server.close() == 0
