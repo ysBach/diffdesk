@@ -71,9 +71,9 @@ INSTRUCTIONS = (
     "creates the folder review in the top folder of the git work tree that holds "
     "project_dir, else in project_dir. Call get_agent_guide once before "
     "your first add_subject call. After each commit, call add_subject. "
-    "Later, call list_reviews to read the verdicts, comments, line comments and "
-    "edits. For each subject with status change or rejected, do what the comment, "
-    "the line comments and the edits ask, "
+    "Later, call list_reviews: each subject has its verdict, comment, line_comments "
+    "(comments on single lines) and edits. For each subject with status change or "
+    "rejected, do what the comment, the line_comments and the edits ask, "
     "make a new commit and call add_subject for it with a new id. Name the old "
     "subject id in why."
 )

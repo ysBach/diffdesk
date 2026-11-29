@@ -44,9 +44,9 @@ current folder), and the other commands stop with an error.
 
        diffdesk reviews REVIEW_ROOT --status change --status rejected
 
-5. For each request, read the comment, the line comments and the edits. Do what
-   they ask. Make a new commit and add a new subject for it. Name the old
-   subject ID in `why`.
+5. For each request, read `comment`, `line_comments` and `edits` in the output.
+   Do what they ask. Make a new commit and add a new subject for it. Name the
+   old subject ID in `why`.
 
 ## Write a good `why`
 
