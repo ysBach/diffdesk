@@ -260,6 +260,13 @@ def test_tools(start: Callable[..., Mcp], root: Path, repo: Repo) -> None:
     )
     [item] = json.loads(text_of(found))
     assert (item["id"], item["status"], item["edits"]) == ("MCP-1", "pending", [])
+    assert item["line_comments"] == []
+    fields = {"path": "b.txt", "side": "base", "line": 1, "line_text": "x"}
+    fields |= {"commit": repo.commits[2], "text": "Keep b.txt", "at": "2026-11-29T10:00:00+09:00"}
+    record = {"comment_id": "0123456789abcdef", "id": "MCP-1", "package": "alpha", **fields}
+    (root / "line-comments.json").write_text(json.dumps([record]), encoding="utf-8")
+    [item] = json.loads(text_of(server.call("list_reviews", {"id": "MCP-1"})))
+    assert item["line_comments"] == [fields]
 
     guide = server.call("get_agent_guide", {})
     assert text_of(guide) == GUIDE_PATH.read_text(encoding="utf-8")
