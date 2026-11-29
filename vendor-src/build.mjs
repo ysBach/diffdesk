@@ -22,10 +22,12 @@ const out = outFlag > 0
 const nodeModules = path.join(here, 'node_modules');
 
 const CODEMIRROR_ENTRY = `
-export { EditorState, EditorSelection, Compartment, Prec } from '@codemirror/state';
+export {
+  EditorState, EditorSelection, Compartment, Prec, StateField, StateEffect,
+} from '@codemirror/state';
 export {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
-  drawSelection, highlightSpecialChars,
+  drawSelection, highlightSpecialChars, Decoration, WidgetType, gutter, GutterMarker,
 } from '@codemirror/view';
 export {
   syntaxHighlighting, defaultHighlightStyle, HighlightStyle, StreamLanguage,
@@ -35,7 +37,7 @@ export { tags } from '@lezer/highlight';
 export { history, defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands';
 export { search, searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 export {
-  MergeView, unifiedMergeView, diff, Change, goToNextChunk, goToPreviousChunk,
+  MergeView, unifiedMergeView, diff, Change, goToNextChunk, goToPreviousChunk, getChunks,
 } from '@codemirror/merge';
 export { python } from '@codemirror/lang-python';
 export { rust } from '@codemirror/lang-rust';
