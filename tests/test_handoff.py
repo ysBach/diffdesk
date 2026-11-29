@@ -207,6 +207,8 @@ def test_prompt_and_sent_endpoints(client: Client, root: Path, repo: Repo) -> No
         "--package alpha --commit NEW-SHA --id NEW-ID --title TITLE --answers A-3 --why-file -",
         "--answers B-1",
         "4. Run: diffdesk validate ",
+        "call add_subject instead: project_dir is\n   the review root above, repo is the "
+        "project folder",
     ]:
         assert part in text, part
 
