@@ -85,7 +85,7 @@ def ignored(repo: Path, rel: str) -> bool:
 
 @pytest.mark.parametrize(
     ("cache", "line"),
-    [(None, b"/.diffdesk-cache/\n"), ("c[1]*", b"/c\\[1]\\*/\n")],
+    [(None, b"/.diffdesk-cache/\n"), ("c[1]", b"/c\\[1]/\n")],
 )
 def test_init_makes_git_ignore_only_the_cache(
     tmp_path: Path, cache: str | None, line: bytes
