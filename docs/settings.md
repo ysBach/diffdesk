@@ -42,22 +42,32 @@ Every command and every MCP tool finds the review root with the same rule:
 
 1. The folder on the command line (`--root PATH` for `mcp`).
 2. Else the environment variable `DIFFDESK_ROOT`, if it is set and not empty.
-3. Else a search from the start folder upward. diffdesk checks the start folder
-   and then each parent folder. A folder with `diffdesk.toml` is the root. Else
-   its subfolder `review` is the root, if `review/diffdesk.toml` exists. The
-   first match wins.
-4. Else, if nothing is found, `diffdesk init` and the MCP tool `init_review`
-   create `<start folder>/review`. The other commands use the start folder
-   itself, so a root without `diffdesk.toml` still works when you give it or
-   work inside it.
+3. Else a search from the start folder upward to the project folder, both
+   included. A folder with `diffdesk.toml` is the root. Else its subfolder
+   `review` is the root, if `review/diffdesk.toml` exists. The nearest match
+   wins. diffdesk never searches above the project folder.
+4. Else the start folder, then the project folder, if it is a review root made
+   by diffdesk 0.1.1 without `diffdesk.toml`: a folder with `reviews.json`, or
+   with a file `subjects/<package>/<ID>.json` that is a JSON object with `id`
+   and `title`. diffdesk then logs a warning that suggests
+   `diffdesk init <folder>`, which adds `diffdesk.toml` and keeps every file.
+5. Else `diffdesk init`, the MCP tool `init_review` and `diffdesk setup` create
+   `<project folder>/review`. Every other command and tool stops with an error
+   that says to run `diffdesk init` (or to call `init_review`).
 
 The start folder is the current folder for a command. For an MCP tool, it is
 the `project_dir` argument of the call, else the folder in which the server
-started. The folder name `review` is an arbitrary choice.
+started. The project folder is the top folder of the git work tree that holds
+the start folder. Outside a git work tree, it is the start folder itself, so
+only that folder is checked. The folder name `review` is an arbitrary choice.
 
-If `review/` is inside a git repository that has at least one commit, `init`
-also writes `review/subjects/example/EXAMPLE-1.json`, which shows the first
-commit of that repository. Delete it when you add real subjects.
+diffdesk does not create a review root in your home folder or in a filesystem
+root, and `diffdesk setup` does not run there.
+
+If `review/` is inside a git repository that has at least one commit, and the
+root has no subject yet, `init` also writes
+`review/subjects/example/EXAMPLE-1.json`, which shows the first commit of that
+repository. Delete it when you add real subjects.
 
 ## Subject JSON fields
 
@@ -219,6 +229,7 @@ absolute path of the agent's project folder. It is the start folder of the
 started. The server instructions tell agents to give it in every call, because
 the folder in which a tool starts the server can differ from the project folder.
 A value that is not the absolute path of a folder makes the call fail.
+`get_agent_guide` ignores it.
 
 ### `diffdesk setup TOOL [TOOL ...]`
 
@@ -238,23 +249,35 @@ create a root outside it, for example one that `DIFFDESK_ROOT` names.
 | `codex` | `.codex/config.toml` | `[mcp_servers.diffdesk]` | `.agents/skills` |
 | `gemini` | `.gemini/settings.json` | `mcpServers.diffdesk` | `.agents/skills` |
 | `cursor` | `.cursor/mcp.json` | `mcpServers.diffdesk`, with `"type": "stdio"` | `.agents/skills` |
-| `opencode` | `opencode.json` | `mcp.servers.diffdesk`, with `"type": "local"`, the command as a list and `"enabled": true` | `.agents/skills` |
-| `vscode` | `.vscode/mcp.json` | `servers.diffdesk`, with `"type": "stdio"` | `.github/skills` |
+| `opencode` | `opencode.json` | `mcp.servers.diffdesk`, with `"type": "local"` and the command as a list | `.agents/skills` |
+| `vscode` | `.mcp.json` | `mcpServers.diffdesk`, with `"type": "stdio"` and `"tools": ["*"]` | `.github/skills` |
 | `devin` | `.devin/mcp_config.json` | `mcpServers.diffdesk` | `.agents/skills` |
 | `grok` | `.grok/config.toml` | `[mcp_servers.diffdesk]` | `.agents/skills` |
 
-The server command is `diffdesk mcp` if the `diffdesk` command is on `PATH`,
-else `uvx diffdesk mcp`. Several tools that share a skills folder get one copy.
+VS Code and Claude Code share `.mcp.json`. If you set up both in one run, the
+first tool on the command line writes the entry, and the second leaves it alone.
+Several tools that share a skills folder get one copy.
 
-- A file that exists keeps all its other content, its key order and its line
-  endings. setup writes a JSON file again with an indent of 2 spaces, and adds a
-  TOML table at the end of the file.
+The server command is `diffdesk mcp` if a `diffdesk` command is on `PATH` in a
+folder other than the scripts folder of the Python environment that runs setup,
+else `uvx diffdesk mcp`. The folders are compared without following symbolic
+links, so a link that `uv tool` or `pipx` puts in a folder such as
+`~/.local/bin` counts. This rule skips the temporary copy that `uvx` and
+`uv run` put on `PATH`. `--command diffdesk`, `--command uvx` or
+`--command /absolute/path/to/diffdesk` chooses the command.
+
+- setup works in two steps. First it computes and checks every change for all
+  tools. Then it writes the files, only if every change is valid.
+- A file that exists keeps all its other content, its key order, its line
+  endings and its UTF-8 byte order mark. setup writes a JSON file again with an
+  indent of 2 spaces, and adds a TOML table at the end of the file.
 - An existing `diffdesk` entry and an existing skill file are left alone. In
   `opencode.json`, an entry in the older shape `mcp.diffdesk` also counts. A
   second run changes nothing.
-- setup does not write a file that it cannot parse, for example JSON with
-  comments. It prints the text to add by hand, and exits with 1 after the other
-  steps.
+- If a file cannot be changed safely, setup writes nothing at all. It prints the
+  text to add by hand and exits with 1. This happens if a file does not parse
+  (for example JSON with comments), if it holds text that is not valid Unicode,
+  or if a symbolic link is on the path from the project folder to the file.
 - `--dry-run` prints what would change and writes nothing.
 
 At the end, setup prints one line per tool with the step that you still must do
