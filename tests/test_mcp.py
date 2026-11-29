@@ -515,11 +515,18 @@ def test_prompts(start: Callable[..., Mcp], root: Path, version: str) -> None:
     for arguments, scope in scopes:
         text = get("add-subjects", arguments)
         assert text.startswith(f"Commits to send for review: {scope}. "), text
-        for name in ("get_agent_guide", "add_subject", "init_review", "validate_subjects"):
+        names = (
+            "project_dir",
+            "get_agent_guide",
+            "add_subject",
+            "init_review",
+            "validate_subjects",
+        )
+        for name in names:
             assert name in text
     text = get("apply-reviews")
     assert "list_reviews with statuses change and rejected" in text
-    assert "Name the old subject id in why" in text
+    assert "Name the old subject id in why" in text and "project_dir" in text
 
     errors = [
         ({"name": "nope"}, "Unknown prompt: nope"),

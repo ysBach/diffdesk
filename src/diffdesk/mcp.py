@@ -384,7 +384,8 @@ PROMPTS_BY_NAME = {prompt["name"]: prompt for prompt in PROMPTS}
 
 ADD_SUBJECTS_TEXT = """\
 Commits to send for review: {scope}. Write one diffdesk subject for each of \
-these commits, oldest first.
+these commits, oldest first. Give project_dir, the absolute path of this \
+project, in every diffdesk tool call.
 
 1. If you have not read the diffdesk guide yet, call get_agent_guide.
 2. For each commit, call add_subject with commit set to the commit ID, a new id, \
@@ -395,7 +396,8 @@ Evidence, Fix logic, Test, Tradeoffs.
 """
 
 APPLY_REVIEWS_TEXT = """\
-Apply the diffdesk review results.
+Apply the diffdesk review results. Give project_dir, the absolute path of this \
+project, in every diffdesk tool call.
 
 1. Call list_reviews with statuses change and rejected. If the list is empty, \
 tell me that there is nothing to do, and stop.
