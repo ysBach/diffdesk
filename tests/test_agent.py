@@ -415,4 +415,5 @@ def test_guide_prints_packaged_file(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     assert out == GUIDE_PATH.read_text(encoding="utf-8")
     assert "diffdesk add" in out
-    assert "diffdesk reviews REVIEW_ROOT --status change --status rejected" in out
+    assert "diffdesk reviews REVIEW_ROOT --waiting" in out
+    assert "--answers OLD-ID" in out

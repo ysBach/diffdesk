@@ -71,10 +71,11 @@ INSTRUCTIONS = (
     "creates the folder review in the top folder of the git work tree that holds "
     "project_dir, else in project_dir. Call get_agent_guide once before "
     "your first add_subject call. After each commit, call add_subject. "
-    "Later, call list_reviews: each subject has its verdict, comment, line_comments "
-    "(comments on single lines) and edits. For each subject with status change or "
-    "rejected, do what the comment, the line_comments and the edits ask, "
-    "make a new commit and call add_subject for it with a new id. Name the old "
+    "Later, call list_reviews with waiting true: it lists the subjects that wait for "
+    "you, each with its verdict, comment, line_comments (comments on single lines) and "
+    "edits. For each one, do what the comment, the line_comments and the edits ask, "
+    "make a new commit and call add_subject for it with a new id and answers set to "
+    "the old subject id, so that the old subject no longer waits. Name the old "
     "subject id in why."
 )
 
@@ -220,16 +221,18 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Read the review state of the subjects, in the order of the review tree. "
             "Each item has id, package, title, status (pending, accepted, rejected or "
-            "change), the last verdict, comment and time, history_count, repo, head, "
+            "change), agent_state (waiting, sent, answered or null), the last verdict, "
+            "comment and time, history_count, sent_at, answered_by, repo, base, head, "
             "edits: [{path, edit_file}], and line_comments: [{path, side, line, line_text, "
             "commit, text, at}]. An edit file holds the full new content of "
             "one file as the person changed it, not a patch: compare it with that file "
             "at the subject's head commit. A line comment is about one line of path on "
             "side base or head, at that commit. If the lines moved, find the line by "
-            "line_text. To find the work to do, ask for the "
-            "statuses change and rejected. For each request, do what the comment, the "
+            "line_text. To find the work to do, give waiting true: it keeps the subjects "
+            "whose agent_state is waiting or sent. For each one, do what the comment, the "
             "line comments and the edits ask, make a new commit and call add_subject "
-            "for it with a new id. Name the old subject id in why. Always give project_dir."
+            "for it with a new id and answers set to the old id. Name the old subject id "
+            "in why. Always give project_dir."
         ),
         "inputSchema": {
             "type": "object",
@@ -400,8 +403,8 @@ PROMPTS: list[dict[str, Any]] = [
         "name": "apply-reviews",
         "title": "Apply the review results",
         "description": (
-            "Read the review verdicts, do what each change or rejected verdict asks, "
-            "commit, and write a new subject that names the old ID."
+            "Read the reviews that wait for the agent, do what each asks, commit, and "
+            "write a new subject that answers the old ID."
         ),
     },
 ]
@@ -424,14 +427,15 @@ APPLY_REVIEWS_TEXT = """\
 Apply the diffdesk review results. Give project_dir, the absolute path of this \
 project, in every diffdesk tool call.
 
-1. Call list_reviews with statuses change and rejected. If the list is empty, \
-tell me that there is nothing to do, and stop.
+1. Call list_reviews with waiting true. If the list is empty, tell me that there \
+is nothing to do, and stop.
 2. For each subject in the list, read comment, line_comments and edits. A line \
 comment is about one line of path on side base or head, at that commit. If the \
 lines moved, find the line by line_text. An edit file holds the full new content \
 of one file, not a patch: compare it with that file at the subject's head commit.
 3. Do what the comment, the line comments and the edits ask, and make a new commit.
-4. Call add_subject for the new commit with a new id. Name the old subject id in why.
+4. Call add_subject for the new commit with a new id and answers set to the old \
+subject id. Name the old subject id in why.
 5. Call validate_subjects and fix each problem that it reports.
 """
 

@@ -33,20 +33,26 @@ current folder), and the other commands stop with an error.
    - `--why-file -` reads the reasons from standard input. `--why TEXT` gives
      them on the command line.
    - Other options: `--package`, `--priority`, `--recommended`, `--tag`
-     (repeatable), `--branch`, `--json` (print the subject).
+     (repeatable), `--branch`, `--answers ID` (repeatable, see step 5),
+     `--json` (print the subject).
    - diffdesk does not replace an existing subject. If you rewrite the commit
      (rebase or amend), run the same command with `--force` to point the
      subject at the new commit.
 
 3. Ask the person to review: `diffdesk serve REVIEW_ROOT --open`.
 
-4. Read the requests:
+4. Read the subjects that wait for you:
 
-       diffdesk reviews REVIEW_ROOT --status change --status rejected
+       diffdesk reviews REVIEW_ROOT --waiting
 
-5. For each request, read `comment`, `line_comments` and `edits` in the output.
-   Do what they ask. Make a new commit and add a new subject for it. Name the
-   old subject ID in `why`.
+5. For each subject, read `verdict`, `comment`, `line_comments` and `edits` in
+   the output. Do what they ask. Make a new commit and add a new subject for
+   it with `--answers OLD-ID`, where `OLD-ID` is the ID of the old subject.
+   Then the old subject no longer waits for you. Name the old subject ID in
+   `why`.
+
+The person can also paste a prompt from diffdesk into your chat, or start you
+with it. That prompt holds the same review and the same steps.
 
 ## Write a good `why`
 
@@ -68,14 +74,32 @@ A JSON list with one object for each subject:
 | --- | --- |
 | `id`, `package`, `title` | The subject. |
 | `status` | `pending`, `accepted`, `rejected` or `change` (the last verdict). |
+| `agent_state` | `waiting`, `sent`, `answered` or `null`. See "Agent state". |
 | `verdict`, `comment`, `at` | The last review record: `accept`, `reject` or `change`, the comment, and the time. `null` if there is no record. |
 | `history_count` | Number of review records for the subject. |
-| `repo`, `head` | Work tree and new-side commit of the subject. |
+| `sent_at` | Time the person last copied the review for an agent or ran an agent for it, or `null`. |
+| `answered_by` | IDs of the subjects that list this subject in `answers`. |
+| `repo`, `base`, `head` | Work tree, old-side and new-side commit of the subject. |
 | `edits` | `[{path, edit_file}]`: the file path in the repository and the absolute path of the saved edit. |
 | `line_comments` | `[{path, side, line, line_text, commit, text, at}]`: comments on single lines. See "Line comments". |
 
-Filters: `--status` (repeatable), `--package`, `--id`. `--format text` prints a
-short table for people.
+Filters: `--waiting`, `--status` (repeatable), `--package`, `--id`.
+`--format text` prints a short table for people.
+
+## Agent state
+
+`agent_state` tells whether you still have to act on the review:
+
+- `waiting`: the verdict is `change` or `reject`, or the subject has line
+  comments and no verdict, and no subject answers it yet.
+- `sent`: waiting, and the person copied the review for an agent or ran an
+  agent for it.
+- `answered`: a subject written after the last verdict and the last line
+  comment lists it in `answers`.
+- `null`: nothing to do, for example after the verdict `accept`.
+
+`--waiting` keeps the subjects in state `waiting` or `sent`. A new verdict or
+line comment after your answer makes the subject wait again.
 
 ## Edits
 
@@ -141,5 +165,6 @@ every subject file.
 | `tests` | Test command and result. |
 | `decisions`, `refs`, `tags`, `depends_on` | Lists of strings: decision IDs, documents, labels, subject IDs. |
 | `branch`, `order`, `senior_verdict` | Branch for the tree, position in the branch, verdict of a second reviewer. |
+| `answers`, `answered_at` | IDs of older subjects whose review this subject answers, and the time of the answer (set by `diffdesk add --answers`). |
 
 Other fields are kept and shown in a "More" table.

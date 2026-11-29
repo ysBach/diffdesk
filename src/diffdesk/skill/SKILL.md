@@ -18,9 +18,9 @@ absolute path of the project folder, in every call. Else, run the commands.
 | Command | MCP tool |
 | --- | --- |
 | `diffdesk init` | `init_review` |
-| `diffdesk add` | `add_subject` (`commit`, `id`, `title`, `summary`, `why`) |
+| `diffdesk add` | `add_subject` (`commit`, `id`, `title`, `summary`, `why`, `answers`) |
 | `diffdesk validate` | `validate_subjects` |
-| `diffdesk reviews --status change --status rejected` | `list_reviews` (`statuses`: change, rejected) |
+| `diffdesk reviews --waiting` | `list_reviews` (`waiting`: true) |
 
 The review root is the folder that holds the subjects and the verdicts.
 diffdesk checks the current folder (or `project_dir`) and each parent folder up
@@ -52,8 +52,10 @@ commits.
 
 ## Apply the review results
 
-1. Run `diffdesk reviews --status change --status rejected`.
-   The output is a JSON list. If it is empty, there is nothing to do.
+If the user pasted a prompt from diffdesk, follow its steps. Else:
+
+1. Run `diffdesk reviews --waiting`. The output is a JSON list of the
+   subjects that wait for you. If it is empty, there is nothing to do.
 2. For each subject in the list, read `comment`, `line_comments` and `edits`.
    A line comment is about line `line` of `path` on side `base` (old) or `head`
    (new), at commit `commit`. If the lines moved, find the line by `line_text`.
@@ -61,8 +63,9 @@ commits.
    it with the same file at the subject's head commit: `git show SHA:PATH`,
    where `SHA` is the `head` of the subject and `PATH` is the `path` of the edit.
 4. Do what the comment, the line comments and the edits ask. Make a new commit.
-5. Run `diffdesk add` for the new commit with a new `--id`. Name the old
-   subject ID in the reasons.
+5. Run `diffdesk add` for the new commit with a new `--id` and
+   `--answers OLD-ID`, where `OLD-ID` is the ID of the old subject. Then the
+   old subject no longer waits for you. Name the old subject ID in the reasons.
 6. Run `diffdesk validate`. Fix each problem that it prints.
 
 ## More detail
