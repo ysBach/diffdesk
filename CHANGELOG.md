@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.2.0 - 2026-11-29
+
+### Added
+
+- `diffdesk setup TOOL [TOOL ...]` connects AI tools in the project folder. For
+  each tool, it adds diffdesk to the project MCP config file of the tool and
+  copies the diffdesk skill file to the skills folder of the tool. It creates
+  the review root if none is found. Tools: `claude-code`, `codex`, `gemini`,
+  `cursor`, `opencode`, `vscode`, `devin` and `grok`.
+- The package holds an Agent Skills file, `diffdesk/skill/SKILL.md`:
+  instructions that tell an agent how to send commits for review and how to act
+  on the results.
+- MCP tool `init_review`: creates the review root, as `diffdesk init` does.
+- MCP prompts `add-subjects` (argument `count` or `revisions`) and
+  `apply-reviews`.
+- Optional argument `project_dir` on every MCP tool: the project folder from
+  which the server finds the review root.
+- Line comments in the browser, on single lines of the old or the new side of
+  the diff. They are stored in `line-comments.json`. `diffdesk reviews` and the
+  MCP tool `list_reviews` return them as `line_comments`.
+- Keys in the browser: `]` / `[` for the next / previous changed block, `a`
+  accept, `r` reject, `c` comment box, `m` line comment, `n` / `p` next /
+  previous subject, `?` key list. In the editor, press Alt with the same key.
+- Settings `date_format` and `next_after_verdict`. After a verdict, the browser
+  opens the next pending subject (on by default).
+- HTTP API: `GET /api/next` and `POST /api/line-comment`. `GET /api/subject`
+  also returns `line_comments`.
+
+### Changed
+
+- One rule finds the review root for every command and MCP tool: the folder
+  argument (`--root` for `diffdesk mcp`), else `DIFFDESK_ROOT`, else the nearest
+  folder with `diffdesk.toml` or `review/diffdesk.toml`, from the start folder
+  up to the top folder of the git work tree. The full rule is in
+  `docs/settings.md`.
+- If no review root is found, `diffdesk init`, `init_review` and `diffdesk setup`
+  create one. Every other command and MCP tool that needs a review root stops
+  with an error. diffdesk 0.1.1 used the current folder.
+- A review root that diffdesk 0.1.1 used without `diffdesk.toml` (a folder with
+  `reviews.json` or subject files) still works, with a warning that suggests
+  `diffdesk init`.
+- The browser shows times as `YYYY-MM-DD HH:MM` (ISO 8601) by default.
+  The setting `date_format` with the value `locale` uses the format of the
+  browser locale.
+- README and `docs/setup.md` start with `diffdesk setup`.
+
+### Fixed
+
+- `diffdesk init` wrote a folder name with characters outside the Basic
+  Multilingual Plane (for example emoji) into the `diffdesk.toml` title in a
+  form that TOML cannot read.
+- A local build of the sdist took in files from nested folders, for example git
+  worktree folders in the source tree. The include patterns now match only at
+  the top of the source tree.
+
 ## 0.1.1 (2026-11-26)
 
 Shorter README. Setup for each AI tool moved to `docs/setup.md`, and settings,

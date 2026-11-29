@@ -3,7 +3,7 @@
   "name": "io.github.ysBach/diffdesk",
   "title": "diffdesk",
   "description": "Local review desk for agent commits: add review subjects, read verdicts, comments and edits",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "repository": {
     "url": "https://github.com/ysBach/diffdesk",
     "source": "github"
@@ -12,7 +12,7 @@
     {
       "registryType": "pypi",
       "identifier": "diffdesk",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -26,7 +26,7 @@
       "environmentVariables": [
         {
           "name": "DIFFDESK_ROOT",
-          "description": "Review root folder. Default: the folder the server starts in.",
+          "description": "Review root folder for every tool call. If not set, each call searches from its project_dir argument (default: the folder the server starts in) up to the top folder of the git work tree, for diffdesk.toml or review/diffdesk.toml.",
           "format": "filepath",
           "isRequired": false
         }
