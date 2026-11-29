@@ -13,6 +13,8 @@
   instructions that tell an agent how to send commits for review and how to act
   on the results.
 - MCP tool `init_review`: creates the review root, as `diffdesk init` does.
+- `diffdesk init` writes `.gitignore` in a new review root, so git ignores only
+  the cache folder. An existing `.gitignore` is not changed.
 - MCP prompts `add-subjects` (argument `count` or `revisions`) and
   `apply-reviews`.
 - Optional argument `project_dir` on every MCP tool: the project folder from

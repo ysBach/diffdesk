@@ -101,7 +101,8 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Create the review root",
         "description": (
             "Create the review root, as 'diffdesk init' does: diffdesk.toml, the "
-            "subjects folder and the edits folder. If no review root is found from "
+            "subjects folder, the edits folder and a .gitignore that makes git ignore "
+            "the cache folder. If no review root is found from "
             "project_dir, the new root is the folder review in the top folder of the git "
             "work tree that holds project_dir, else in project_dir; never in the home "
             "folder or a filesystem root. If the root is "

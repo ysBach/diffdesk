@@ -66,6 +66,10 @@ only that folder is checked. The folder name `review` is an arbitrary choice.
 diffdesk does not create a review root in your home folder or in a filesystem
 root, and `diffdesk setup` does not run there.
 
+If the root has no `.gitignore`, `init` writes one with the single line
+`/.diffdesk-cache/`, so git ignores only the cache folder. An existing
+`.gitignore` is not changed.
+
 If `review/` is inside a git repository that has at least one commit, and the
 root has no subject yet, `init` also writes
 `review/subjects/example/EXAMPLE-1.json`, which shows the first commit of that

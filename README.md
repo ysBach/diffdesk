@@ -31,7 +31,7 @@ diffdesk needs Python 3.11 or newer. It has no runtime dependencies.
 
    ```bash
    cd my-project
-   diffdesk init review          # creates review/diffdesk.toml, review/subjects/, review/edits/
+   diffdesk init review          # creates review/ with diffdesk.toml, subjects/, edits/, .gitignore
    diffdesk add review --id FIX-1 --title "Fix the pager"   # subject for the last commit
    diffdesk validate review      # checks every subject file
    ```

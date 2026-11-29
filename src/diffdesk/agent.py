@@ -222,7 +222,8 @@ def init_root(root: Path) -> list[Path]:
     """Create the layout of a review root and, if possible, one example subject.
 
     Existing files and folders are kept, so a second call creates nothing.
-    The example points at the first commit of the git repository that holds
+    If the root has no ``.gitignore``, it writes one that makes git ignore only
+    the cache folder. The example points at the first commit of the git repository that holds
     `root` and is written only if that repository has a commit and the
     subjects folder has no subject yet.
 
@@ -256,6 +257,17 @@ def init_root(root: Path) -> list[Path]:
         if not folder.exists():
             folder.mkdir(parents=True)
             created.append(folder)
+    if config.cache != config.root:
+        ignore = config.root / ".gitignore"
+        rel = config.cache.relative_to(config.root).as_posix()
+        # Anchored and glob-escaped, so the line matches only the cache folder.
+        line = "/" + re.sub(r"([\\*?\[])", r"\\\1", rel) + "/\n"
+        try:
+            with ignore.open("xb") as fh:
+                fh.write(line.encode("utf-8"))
+            created.append(ignore)
+        except FileExistsError:
+            pass
     repo = gitio.toplevel(str(config.root))
     head = gitio.first_commit(repo) if repo else None
     if repo and head and not subject_files(config.subjects):

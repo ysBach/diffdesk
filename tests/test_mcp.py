@@ -384,6 +384,7 @@ def test_init_review(start: Callable[..., Mcp], repo: Repo, version: str) -> Non
         resolved / "diffdesk.toml",
         resolved / "subjects",
         resolved / "edits",
+        resolved / ".gitignore",
         resolved / "subjects" / "example" / "EXAMPLE-1.json",
     ]
     again = server.call("init_review", {}, meta)
@@ -417,6 +418,7 @@ def test_folder_without_review_root(start: Callable[..., Mcp], tmp_path: Path) -
         root / "diffdesk.toml",
         root / "subjects",
         root / "edits",
+        root / ".gitignore",
     ]
     assert sorted(path.name for path in project.iterdir()) == ["review"]
     assert server.call("list_reviews", {})["isError"] is False

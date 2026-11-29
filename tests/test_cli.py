@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 from pathlib import Path
 
@@ -74,6 +75,46 @@ def test_init_in_repo_without_commit(tmp_path: Path) -> None:
     git(tmp_path, "init", "-q", "-b", "main")
     assert main(["init", str(tmp_path / "review")]) == 0
     assert list((tmp_path / "review/subjects").iterdir()) == []
+
+
+def ignored(repo: Path, rel: str) -> bool:
+    """Return whether git ignores `rel` in `repo`."""
+    res = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", rel], check=False)
+    return res.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("cache", "line"),
+    [(None, b"/.diffdesk-cache/\n"), ("c[1]*", b"/c\\[1]\\*/\n")],
+)
+def test_init_makes_git_ignore_only_the_cache(
+    tmp_path: Path, cache: str | None, line: bytes
+) -> None:
+    git(tmp_path, "init", "-q", "-b", "main")
+    root = tmp_path / "review"
+    if cache is not None:
+        root.mkdir()
+        (root / "diffdesk.toml").write_text(f'[paths]\ncache = "{cache}"\n', encoding="utf-8")
+    assert main(["init", str(root)]) == 0
+    assert (root / ".gitignore").read_bytes() == line
+    name = cache or ".diffdesk-cache"
+    for rel in (f"{name}/numstat.json", "reviews.json", "line-comments.json", "edits/a.py"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("x", encoding="utf-8")
+    assert ignored(tmp_path, f"review/{name}/numstat.json")
+    for rel in ("reviews.json", "line-comments.json", "edits/a.py", "subjects"):
+        assert not ignored(tmp_path, f"review/{rel}")
+
+
+def test_init_keeps_an_existing_gitignore(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "review"
+    root.mkdir()
+    (root / ".gitignore").write_bytes(b"keep\r\n")
+    assert main(["init", str(root)]) == 0
+    assert (root / ".gitignore").read_bytes() == b"keep\r\n"
+    assert ".gitignore" not in capsys.readouterr().out
 
 
 def test_init_example_points_at_first_commit(tmp_path: Path) -> None:
@@ -198,7 +239,7 @@ def test_root_order_for_init(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ho
     created = wanted / "review" if how == "cwd" else wanted
     assert (created / "diffdesk.toml").is_file()
     assert sorted(p.name for p in wanted.iterdir()) == (
-        ["review"] if how == "cwd" else ["diffdesk.toml", "edits", "subjects"]
+        ["review"] if how == "cwd" else [".gitignore", "diffdesk.toml", "edits", "subjects"]
     )
     assert not (other / "diffdesk.toml").exists() and not (other / "review").exists()
 
@@ -411,7 +452,12 @@ def test_commands_find_the_root_from_a_subfolder(
     monkeypatch.chdir(project / "src" / "deep")
     assert main(["init"]) == 0
     assert "nothing to create in " in capsys.readouterr().out
-    assert sorted(path.name for path in root.iterdir()) == ["diffdesk.toml", "edits", "subjects"]
+    assert sorted(path.name for path in root.iterdir()) == [
+        ".gitignore",
+        "diffdesk.toml",
+        "edits",
+        "subjects",
+    ]
     assert main(["add", "--id", "S-1", "--title", "t", "--package", "p"]) == 0
     assert (root / "subjects" / "p" / "S-1.json").is_file()
     assert main(["validate"]) == 0
