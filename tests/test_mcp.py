@@ -487,8 +487,10 @@ def test_prompts(start: Callable[..., Mcp], root: Path, version: str) -> None:
         assert list(listed) == ["prompts"]
     assert [prompt["name"] for prompt in listed["prompts"]] == PROMPT_NAMES
     [add, apply] = listed["prompts"]
-    [argument] = add["arguments"]
-    assert (argument["name"], argument["required"]) == ("commits", False)
+    assert [(arg["name"], arg["required"]) for arg in add["arguments"]] == [
+        ("count", False),
+        ("revisions", False),
+    ]
     assert "arguments" not in apply
     assert all(prompt["title"] and prompt["description"] for prompt in listed["prompts"])
 
@@ -507,11 +509,12 @@ def test_prompts(start: Callable[..., Mcp], root: Path, version: str) -> None:
 
     scopes = [
         (None, "my last commit"),
-        ({"commits": ""}, "my last commit"),
-        ({"commits": "1"}, "my last commit"),
-        ({"commits": " 3 "}, "my last 3 commits"),
-        ({"commits": "main..HEAD"}, "the commits in the range main..HEAD"),
-        ({"commits": "abc123"}, "the commit abc123"),
+        ({"count": "", "revisions": ""}, "my last commit"),
+        ({"count": "1"}, "my last commit"),
+        ({"count": " 3 "}, "my last 3 commits"),
+        ({"revisions": "main..HEAD"}, "the commits in the range main..HEAD"),
+        ({"revisions": "1234567"}, "the commit 1234567"),
+        ({"count": "", "revisions": "abc123"}, "the commit abc123"),
     ]
     for arguments, scope in scopes:
         text = get("add-subjects", arguments)
@@ -531,10 +534,12 @@ def test_prompts(start: Callable[..., Mcp], root: Path, version: str) -> None:
 
     errors = [
         ({"name": "nope"}, "Unknown prompt: nope"),
-        ({"name": "add-subjects", "arguments": {"count": "3"}}, "Unknown argument"),
-        ({"name": "apply-reviews", "arguments": {"commits": "3"}}, "Unknown argument"),
-        ({"name": "add-subjects", "arguments": {"commits": "0"}}, "1 or more"),
-        ({"name": "add-subjects", "arguments": {"commits": 3}}, "object of strings"),
+        ({"name": "add-subjects", "arguments": {"commits": "3"}}, "Unknown argument"),
+        ({"name": "apply-reviews", "arguments": {"count": "3"}}, "Unknown argument"),
+        ({"name": "add-subjects", "arguments": {"count": "0"}}, "1 or more"),
+        ({"name": "add-subjects", "arguments": {"count": "abc"}}, "1 or more"),
+        ({"name": "add-subjects", "arguments": {"count": "2", "revisions": "x"}}, "not both"),
+        ({"name": "add-subjects", "arguments": {"count": 3}}, "object of strings"),
         ({"name": "add-subjects", "arguments": ["3"]}, "object of strings"),
         ({}, "needs 'name'"),
     ]

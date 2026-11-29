@@ -359,13 +359,18 @@ PROMPTS: list[dict[str, Any]] = [
         "description": "Write diffdesk subjects for my recent commits, so that I can review them.",
         "arguments": [
             {
-                "name": "commits",
+                "name": "count",
+                "description": "Number of recent commits, for example 3. Default: 1.",
+                "required": False,
+            },
+            {
+                "name": "revisions",
                 "description": (
-                    "How many recent commits (for example 3), a commit range (for example "
-                    "main..HEAD) or one commit. Default: the last commit."
+                    "One commit (for example a1b2c3d) or a commit range (for example "
+                    "main..HEAD), in place of count."
                 ),
                 "required": False,
-            }
+            },
         ],
     },
     {
@@ -408,16 +413,19 @@ subject's head commit.
 
 
 def _add_subjects_text(args: dict[str, str]) -> str:
-    value = args.get("commits", "").strip()
-    if value.isdecimal():
-        count = int(value)
-        if count < 1:
-            raise ProtocolError(INVALID_PARAMS, "Argument 'commits' must be 1 or more")
-        scope = "my last commit" if count == 1 else f"my last {count} commits"
-    elif ".." in value:
-        scope = f"the commits in the range {value}"
-    elif value:
-        scope = f"the commit {value}"
+    # Some clients send an empty string for an argument that the user left out.
+    count = args.get("count", "").strip()
+    revisions = args.get("revisions", "").strip()
+    if count and revisions:
+        raise ProtocolError(INVALID_PARAMS, "Give 'count' or 'revisions', not both")
+    if count:
+        if not count.isdecimal() or int(count) < 1:
+            raise ProtocolError(INVALID_PARAMS, "Argument 'count' must be a number, 1 or more")
+        scope = "my last commit" if int(count) == 1 else f"my last {int(count)} commits"
+    elif ".." in revisions:
+        scope = f"the commits in the range {revisions}"
+    elif revisions:
+        scope = f"the commit {revisions}"
     else:
         scope = "my last commit"
     return ADD_SUBJECTS_TEXT.format(scope=scope)
