@@ -16,9 +16,10 @@ This page holds the settings and the full reference. For a short start, read the
 
 A *subject* is one JSON file that an agent writes per change: a commit range
 plus the reasons for the change. You can accept, reject or ask for a change, and
-you can also write a comment or edit the new side of a file (the `head` side of
-the diff). Verdicts and edits are plain files in the review folder, so agents
-can read them back.
+you can also write a comment, write line comments on single lines of the diff,
+or edit the new side of a file (the `head` side of the diff). Verdicts, line
+comments and edits are plain files in the review folder, so agents can read
+them back.
 
 - Server: Python standard library only (Python 3.11 or newer), no runtime dependencies.
 - Data: plain JSON files and git. No database, no background threads, no polling.
@@ -34,6 +35,7 @@ review/
   diffdesk.toml          settings; marks the folder as the review root
   subjects/<package>/<ID>.json   written by agents (diffdesk add)
   reviews.json           written by diffdesk: every verdict, oldest first
+  line-comments.json     written by diffdesk: every line comment, oldest first
   edits/<package>/<ID>/<path>    written by diffdesk: your edited new side of a file
   .diffdesk-cache/       written by diffdesk: line counts (safe to delete)
 ```
@@ -109,6 +111,7 @@ title = "Package review"   # default: the name of the root folder
 [paths]
 subjects = "subjects"
 reviews = "reviews.json"
+line_comments = "line-comments.json"
 edits = "edits"
 cache = ".diffdesk-cache"
 [packages.webapp]          # used by the flow view
@@ -151,12 +154,29 @@ defaults" removes the values chosen in the browser.
 | `context_lines` | integer, 0 or more | `3` | git's own default. Used in hunk mode and when unchanged lines are folded. |
 | `full_diff_limit` | integer, 1 or more (lines) | `20000` | arbitrary. A file with more lines than this (base or head, whichever is longer) opens in hunk mode. "Load full file" shows the full file. |
 | `reduced_motion` | `system`, `reduce`, `allow` | `system` | `system` follows the reduced-motion setting of the operating system. |
+| `date_format` | `iso`, `locale` | `iso` | `iso` shows `YYYY-MM-DD HH:MM` (ISO 8601 date, 24-hour time). `locale` uses the format of the browser locale. Both show the time in the time zone of the browser. The tooltip of a time shows it in full, with the UTC offset. |
+| `next_after_verdict` | `true`, `false` | `true` | arbitrary. After a verdict, open the next pending subject in tree order. After the last subject, the search goes on from the first subject. |
 
 ## Keyboard keys
 
+Single-letter keys act when the focus is not in a text field or an editor. In
+the editor, press Alt (Option on macOS) with the same key. diffdesk matches
+Alt keys by the physical key (`KeyboardEvent.code`), because Option and a
+letter types a character on macOS. `?` shows the list in the browser.
+
 | Key | Where | Action |
 | --- | --- | --- |
-| `j` / `k` | Outside text fields and editors | Open the next / previous subject in the tree |
+| `j` or `n` / `k` or `p` | Outside text fields and editors | Open the next / previous subject in the tree |
+| `]` / `[` | Outside text fields and editors | Move to the next / previous changed block. After the last block of a file, `]` goes to the first block of the next file. Before the first block, `[` goes to the last block of the previous file. A binary file counts as one stop. |
+| `a` | Outside text fields and editors | Accept diff |
+| `r` | Outside text fields and editors | Reject diff |
+| `c` | Outside text fields and editors | Request change: put the focus in the comment box |
+| Cmd+Enter or Ctrl+Enter | Comment box | Send the comment as a change request |
+| Escape | Comment box | Move the focus out of the comment box |
+| `m` | Outside text fields and editors | Add a line comment on the cursor line of the side that had the focus last |
+| `?` | Outside text fields and editors | Show the keyboard shortcuts |
+| Alt+`j`, Alt+`n`, Alt+`k`, Alt+`p`, Alt+`]`, Alt+`[`, Alt+`a`, Alt+`r`, Alt+`c`, Alt+`m`, Alt+`?` | Editor | The same action as the key without Alt |
+| Cmd+Enter or Ctrl+Enter | Line comment dialog | Save the line comment |
 | Up / Down | Tree | Move one row |
 | Page Up / Page Down | Tree | Move one page |
 | Home / End | Tree | Move to the first / last row |
@@ -213,6 +233,7 @@ Prints a JSON list with one object for each subject, in the order of the tree:
 | `history_count` | Number of review records for the subject. |
 | `repo`, `head` | Work tree and new-side commit of the subject. |
 | `edits` | `[{path, edit_file}]`: the file path in the repository and the absolute path of the saved edit. |
+| `line_comments` | `[{path, side, line, line_text, commit, text, at}]`: the line comments of the subject, sorted by path, side and line. See "Line comments" below. |
 
 Filters: `--status STATUS` (repeatable), `--package NAME`, `--id ID`.
 `--format text` prints a short table instead of JSON.
@@ -307,13 +328,16 @@ A subject is named by `id`. If two packages use the same ID, add `package`
 | `GET /api/meta` | `{name, version, title, root, packages: {name: {depends_on}}, ui_defaults, counts: {total, by_status}}` |
 | `GET /api/tree` | `[{package, total, reviewed, by_status, branches: [{name, repo, total, reviewed, by_status}]}]` |
 | `GET /api/subjects?package=&branch=&repo=&q=&status=&offset=0&limit=200` | `{total, items: [light subject]}` |
-| `GET /api/subject?id=&package=` | the subject file, plus `package`, `branch`, `status`, `edited`, `review: {verdict, comment, at, history_count}`, and `files: [{path, lines_added, lines_deleted, size_base, size_head, lines_base, lines_head, edited}]` |
+| `GET /api/subject?id=&package=` | the subject file, plus `package`, `branch`, `status`, `edited`, `review: {verdict, comment, at, history_count}`, `files: [{path, lines_added, lines_deleted, size_base, size_head, lines_base, lines_head, edited}]`, and `line_comments: [{comment_id, path, side, line, line_text, commit, text, at}]` |
+| `GET /api/next?id=&package=&status=&dir=next` | `{item: light subject or null}`: the next subject in tree order with one of the statuses |
 | `GET /api/flow` | `{nodes: [{package, total, reviewed, by_status}], edges: [[package, dependency], ...]}` |
 | `GET /api/treemap?package=` | `[{id, package, branch, title, status, lines_added, lines_deleted}]` |
 | `GET /api/diff?id=&package=&path=&mode=full` | `{base, head, edit, language, binary}` |
 | `GET /api/diff?id=&package=&path=&mode=hunks&context=3&ignore_ws=0` | `{hunks: [{old_start, old_lines, new_start, new_lines, lines}], binary}` |
 | `POST /api/review` `{id, package?, verdict, comment?}` | the stored record plus `status` |
 | `POST /api/edit` `{id, package?, path, content}` | `{id, package, path, saved}`; `content: null` removes the edit and `saved` is null |
+| `POST /api/line-comment` `{id, package?, path, side, line, text}` | `{id, package, line_comments}`: adds a line comment and returns every line comment of the subject |
+| `POST /api/line-comment` `{id, package?, comment_id, text}` | the same; replaces the text of the comment, or removes the comment if `text` is null |
 
 Details:
 
@@ -348,6 +372,27 @@ Details:
   record without `package` applies to every subject with that ID.
 - **Edits** are stored at `edits/<package>/<id>/<path>`. Only files of the
   subject can be edited.
+- **Next subject**: `dir` is `next` (default) or `previous`. The search starts
+  after (or before) the subject named by `id` and `package`, goes on from the
+  other end of the tree, and never returns that subject. Without `id` it starts
+  at the first (or last) subject. `status` takes statuses separated by commas;
+  empty means every status.
+- **Line comments** are stored in `line-comments.json`, a JSON list, oldest
+  first: `{comment_id, id, package, path, side, line, line_text, commit, text,
+  at}`. `side` is `base` or `head`. `line` is the line number in the file at
+  that side (1 or more). `path` must be a file of the subject that exists and
+  is not binary on that side. The server reads `line_text` (without the line
+  break) and `commit` (the full commit ID of the side) from git, so the browser
+  sends only `path`, `side`, `line` and `text`. `comment_id` is 16 hexadecimal
+  digits, made by the server. `at` is the time the comment was written or last
+  changed. A subject without a diff gives 400.
+- **Line comments in the browser**: the gutter button (`+`) or `m` adds a
+  comment on a line. The right side can show your edit instead of the head
+  text. Then a line of the right side gets the matching line number of the head
+  commit, and a line that your edit changed takes no line comment. In hunk mode,
+  hunk header lines take no comment, and comments outside the shown hunks are
+  listed above the editor. In the inline layout, new comments go on the new
+  side, and comments on old lines show at the matching new line.
 
 ### Security
 
@@ -356,5 +401,5 @@ The `Host` header must be `127.0.0.1:<port>`, `localhost:<port>`,
 `Content-Type: application/json`, an `Origin` (if sent) of the same host, and no
 cross-site `Sec-Fetch-Site`. IDs, packages, revisions and paths are validated
 (no `..`, no absolute paths, only listed files), git runs with a list of
-arguments and no shell, and writes go only to `reviews.json` and `edits/`
-(and the cache folder).
+arguments and no shell, and writes go only to `reviews.json`,
+`line-comments.json` and `edits/` (and the cache folder).
