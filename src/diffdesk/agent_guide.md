@@ -89,7 +89,7 @@ Here `SHA` is the `head` value of the subject, `PATH` is `path`, and
 ## Review root
 
     REVIEW_ROOT/
-      diffdesk.toml                  optional settings
+      diffdesk.toml                  settings; marks the folder as the review root
       subjects/<package>/<ID>.json   subjects (written by diffdesk add)
       reviews.json                   verdicts, oldest first (written by the browser)
       edits/<package>/<ID>/<path>    edited files (written by the browser)

@@ -31,7 +31,7 @@ examples).
 
 ```
 review/
-  diffdesk.toml          optional settings
+  diffdesk.toml          settings; marks the folder as the review root
   subjects/<package>/<ID>.json   written by agents (diffdesk add)
   reviews.json           written by diffdesk: every verdict, oldest first
   edits/<package>/<ID>/<path>    written by diffdesk: your edited new side of a file
