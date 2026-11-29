@@ -71,8 +71,9 @@ INSTRUCTIONS = (
     "creates the folder review in the top folder of the git work tree that holds "
     "project_dir, else in project_dir. Call get_agent_guide once before "
     "your first add_subject call. After each commit, call add_subject. "
-    "Later, call list_reviews to read the verdicts, comments and edits. For each "
-    "subject with status change or rejected, do what the comment and the edits ask, "
+    "Later, call list_reviews to read the verdicts, comments, line comments and "
+    "edits. For each subject with status change or rejected, do what the comment, "
+    "the line comments and the edits ask, "
     "make a new commit and call add_subject for it with a new id. Name the old "
     "subject id in why."
 )
@@ -406,10 +407,11 @@ project, in every diffdesk tool call.
 
 1. Call list_reviews with statuses change and rejected. If the list is empty, \
 tell me that there is nothing to do, and stop.
-2. For each subject in the list, read comment and edits. An edit file holds the \
-full new content of one file, not a patch: compare it with that file at the \
-subject's head commit.
-3. Do what the comment and the edits ask, and make a new commit.
+2. For each subject in the list, read comment, line_comments and edits. A line \
+comment is about one line of path on side base or head, at that commit. If the \
+lines moved, find the line by line_text. An edit file holds the full new content \
+of one file, not a patch: compare it with that file at the subject's head commit.
+3. Do what the comment, the line comments and the edits ask, and make a new commit.
 4. Call add_subject for the new commit with a new id. Name the old subject id in why.
 5. Call validate_subjects and fix each problem that it reports.
 """

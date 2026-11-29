@@ -54,11 +54,13 @@ commits.
 
 1. Run `diffdesk reviews --status change --status rejected`.
    The output is a JSON list. If it is empty, there is nothing to do.
-2. For each subject in the list, read `comment` and `edits`.
+2. For each subject in the list, read `comment`, `line_comments` and `edits`.
+   A line comment is about line `line` of `path` on side `base` (old) or `head`
+   (new), at commit `commit`. If the lines moved, find the line by `line_text`.
 3. An edit file holds the full new content of one file, not a patch. Compare
    it with the same file at the subject's head commit: `git show SHA:PATH`,
    where `SHA` is the `head` of the subject and `PATH` is the `path` of the edit.
-4. Do what the comment and the edits ask. Make a new commit.
+4. Do what the comment, the line comments and the edits ask. Make a new commit.
 5. Run `diffdesk add` for the new commit with a new `--id`. Name the old
    subject ID in the reasons.
 6. Run `diffdesk validate`. Fix each problem that it prints.
