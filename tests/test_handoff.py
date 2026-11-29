@@ -4,17 +4,24 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import shutil
+import sys
+import threading
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Client, Repo, write_subject
+from conftest import Client, Repo, commit, git, write_subject
 
+from diffdesk import cli
 from diffdesk.agent import collect_reviews
 from diffdesk.cli import main
 from diffdesk.config import load_config
 from diffdesk.handoff import review_basis
+from diffdesk.server import DiffdeskServer
 
 T0 = "2026-03-01T10:00:00+00:00"
 T1 = "2026-03-01T10:00:01+00:00"
@@ -229,3 +236,160 @@ def test_prompt_and_sent_endpoints(client: Client, root: Path, repo: Repo) -> No
     assert (states["alpha", "A-3"], states["beta", "B-1"]) == ("waiting", "sent")
     stored = json.loads((root / "sent.json").read_text(encoding="utf-8"))
     assert [(r["package"], r["id"]) for r in stored] == [("alpha", "A-3"), ("beta", "B-1")]
+
+
+FAKE_AGENT = """\
+import json, os, pathlib, sys, time
+out = pathlib.Path(sys.argv[1])
+out.write_bytes(sys.stdin.buffer.read())
+info = {"cwd": os.getcwd(), "root": os.environ.get("DIFFDESK_ROOT")}
+out.with_name(out.name + ".json").write_text(json.dumps(info), encoding="utf-8")
+print("agent done", flush=True)
+release = pathlib.Path(sys.argv[2])
+while not release.exists():
+    time.sleep(0.05)
+"""
+
+
+@pytest.fixture
+def agent_server(root: Path, tmp_path: Path) -> Iterator[tuple[DiffdeskServer, Client, Path]]:
+    """A server whose agent command is a Python script that writes standard input to a file.
+
+    Yields the server, a client and the folder of the script. The script ends
+    when the file ``release`` appears in that folder.
+    """
+    folder = tmp_path / "agent"
+    folder.mkdir()
+    script = folder / "fake_agent.py"
+    script.write_text(FAKE_AGENT, encoding="utf-8")
+    (root / "diffdesk.toml").write_text('agent_command = "nope"\n', encoding="utf-8")
+    command = [sys.executable, str(script), str(folder / "stdin.txt"), str(folder / "release")]
+    srv = DiffdeskServer(load_config(root), "127.0.0.1", 0, command)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    yield srv, Client("127.0.0.1", srv.server_address[1]), folder
+    (folder / "release").touch()
+    for run in srv.runs.values():
+        run.process.wait(timeout=30)
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_run_agent_is_off_by_default(client: Client, root: Path) -> None:
+    assert client.request("GET", "/api/meta").json()["agent_run"] is False
+    assert client.request("GET", "/api/agent-run").json() == {"enabled": False, "runs": []}
+    review = {"id": "A-3", "verdict": "change", "comment": "x"}
+    assert client.request("POST", "/api/review", review).status == 200
+    body = {"subjects": [{"id": "A-3"}], "command": [sys.executable, "-c", "pass"]}
+    res = client.request("POST", "/api/agent-run", body)
+    assert res.status == 404 and "--agent-command" in res.json()["error"]
+    assert not (root / ".diffdesk-cache" / "agent-runs").exists()
+
+
+def test_run_agent(
+    agent_server: tuple[DiffdeskServer, Client, Path], root: Path, repo: Repo
+) -> None:
+    srv, client, folder = agent_server
+    assert client.request("GET", "/api/meta").json()["agent_run"] is True
+    assert client.request("POST", "/api/agent-run", {}).json() == {
+        "error": "No subject waits for the agent"
+    }
+    for sid in ("A-3", "B-1", "A-note"):
+        review = {"id": sid, "verdict": "change", "comment": f"Fix {sid}"}
+        assert client.request("POST", "/api/review", review).status == 200
+
+    # A cross-site request starts nothing.
+    evil = {"Origin": "http://evil.example"}
+    body = {"subjects": [{"id": "A-3"}]}
+    assert client.request("POST", "/api/agent-run", body, evil).status == 403
+    assert srv.runs == {}
+    # A subject without a repository, and all waiting subjects (A-note has none).
+    res = client.request("POST", "/api/agent-run", {"subjects": [{"id": "A-note"}]})
+    assert res.status == 400 and "has no repository" in res.json()["error"]
+    assert client.request("POST", "/api/agent-run", {}).status == 400
+
+    res = client.request("POST", "/api/agent-run", {**body, "command": ["evil"]})
+    assert res.status == 200, res.json()
+    run = res.json()
+    repo_path = str(repo.path.resolve())
+    assert (run["repo"], run["subjects"], run["running"]) == (
+        repo_path,
+        [{"id": "A-3", "package": "alpha"}],
+        True,
+    )
+    log, prompt = Path(run["log"]), Path(run["prompt"])
+    assert log.parent == root.resolve() / ".diffdesk-cache" / "agent-runs"
+    assert ":" not in log.name and log.name.endswith("-alpha-A-3.log")
+    # A second run in the same repository waits for the first.
+    res = client.request("POST", "/api/agent-run", {"subjects": [{"id": "B-1"}]})
+    assert res.status == 409 and str(log) in res.json()["error"]
+    a3 = client.request("GET", "/api/subject?id=A-3").json()
+    assert a3["agent_state"] == "sent"
+
+    (folder / "release").touch()
+    srv.runs[repo_path].process.wait(timeout=30)
+    [done] = client.request("GET", "/api/agent-run").json()["runs"]
+    assert (done["running"], done["exit_code"]) == (False, 0)
+    text = prompt.read_text(encoding="utf-8")
+    assert "## Subject A-3 (package alpha): Third" in text
+    assert (folder / "stdin.txt").read_text(encoding="utf-8") == text
+    info = json.loads((folder / "stdin.txt.json").read_text(encoding="utf-8"))
+    assert Path(info["cwd"]).resolve() == repo.path.resolve()
+    assert info["root"] == str(root.resolve())
+    assert "agent done" in log.read_text(encoding="utf-8")
+
+    (folder / "release").unlink()
+    res = client.request("POST", "/api/agent-run", {"subjects": [{"id": "B-1"}]})
+    assert res.status == 200 and res.json()["running"] is True
+
+
+def test_run_agent_refuses_two_repositories(
+    agent_server: tuple[DiffdeskServer, Client, Path], root: Path, tmp_path: Path
+) -> None:
+    _, client, _ = agent_server
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    c0 = commit(other, {"x.txt": "1\n"}, "c0")
+    c1 = commit(other, {"x.txt": "2\n"}, "c1")
+    subject = {"id": "O-1", "title": "Other", "repo": str(other), "base": c0, "head": c1}
+    write_subject(root, "other", subject)
+    for sid in ("A-3", "O-1"):
+        review = {"id": sid, "verdict": "change", "comment": "x"}
+        assert client.request("POST", "/api/review", review).status == 200
+    body = {"subjects": [{"id": "A-3"}, {"id": "O-1"}]}
+    res = client.request("POST", "/api/agent-run", body)
+    assert res.status == 400 and "2 repositories" in res.json()["error"]
+
+
+def test_agent_command_from_option_or_environment(
+    root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: list[Any] = []
+
+    def no_server(config: Any, host: str, port: int, agent_command: Any = None) -> None:
+        seen.append(agent_command)
+        raise OSError("no server in this test")
+
+    monkeypatch.setattr(cli, "DiffdeskServer", no_server)
+    monkeypatch.delenv("DIFFDESK_AGENT_COMMAND", raising=False)
+    script = root / "agent script.py"
+    text = shlex.join([sys.executable, str(script), "--effort", "low"])
+    assert main(["serve", str(root)]) == 1
+    assert main(["serve", str(root), "--agent-command", text]) == 1
+    monkeypatch.setenv("DIFFDESK_AGENT_COMMAND", text)
+    assert main(["serve", str(root)]) == 1
+    assert main(["serve", str(root), "--agent-command", shlex.join([sys.executable, "-V"])]) == 1
+    program = os.path.abspath(shutil.which(sys.executable) or sys.executable)
+    full = [program, str(script), "--effort", "low"]
+    assert seen == [None, full, full, [program, "-V"]]
+    capsys.readouterr()
+
+    for bad, message in [
+        ("'open quote", "Cannot split the agent command"),
+        ("   ", "The agent command is empty"),
+        ("no-such-agent-program-x1 -p", "Agent command not found"),
+    ]:
+        assert main(["serve", str(root), "--agent-command", bad]) == 2
+        assert message in capsys.readouterr().err
+    assert len(seen) == 4

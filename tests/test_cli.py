@@ -6,6 +6,7 @@ import json
 import subprocess
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import Client, commit, git, write_subject
@@ -256,7 +257,7 @@ def test_root_order_for_serve_and_mcp(
     seen: list[Path] = []
     root_args: list[str | None] = []
 
-    def no_server(config: Config, host: str, port: int) -> None:
+    def no_server(config: Config, host: str, port: int, agent_command: Any = None) -> None:
         seen.append(config.root)
         raise OSError("no server in this test")
 

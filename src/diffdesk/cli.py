@@ -5,6 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
+import shlex
+import shutil
 import sys
 import webbrowser
 from pathlib import Path
@@ -142,11 +145,47 @@ def cmd_reviews(root: Path, args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_serve(root: Path, host: str, port: int, open_browser: bool) -> int:
+def split_agent_command(text: str) -> list[str]:
+    """Split the agent command into a program and its arguments.
+
+    The text is split with the rules of a POSIX shell (``shlex.split``), and
+    the program is looked up on ``PATH``.
+
+    Parameters
+    ----------
+    text : str
+        The value of ``--agent-command`` or ``DIFFDESK_AGENT_COMMAND``.
+
+    Returns
+    -------
+    list of str
+        The absolute path of the program, then the arguments.
+
+    Raises
+    ------
+    ValueError
+        If the text has an open quote, holds no program, or the program is
+        not found.
+    """
+    try:
+        argv = shlex.split(text)
+    except ValueError as exc:
+        raise ValueError(f"Cannot split the agent command {text!r}: {exc}") from None
+    if not argv:
+        raise ValueError("The agent command is empty")
+    program = shutil.which(argv[0])
+    if program is None:
+        raise ValueError(f"Agent command not found: {argv[0]}")
+    return [os.path.abspath(program), *argv[1:]]
+
+
+def cmd_serve(
+    root: Path, host: str, port: int, open_browser: bool, agent_command: list[str] | None
+) -> int:
     """Run the HTTP server until interrupted."""
     config = load_config(root)
     try:
-        httpd = DiffdeskServer(config, host, port)
+        httpd = DiffdeskServer(config, host, port, agent_command)
     except OSError as exc:
         print(f"diffdesk: cannot listen on {host}:{port}: {exc}", file=sys.stderr)
         return 1
@@ -154,6 +193,8 @@ def cmd_serve(root: Path, host: str, port: int, open_browser: bool) -> int:
     shown = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
     url = f"http://{f'[{shown}]' if ':' in shown else shown}:{bound}/"
     print(f"diffdesk {__version__} on {url} (root: {config.root})", flush=True)
+    if agent_command:
+        print(f"Run agent: {shlex.join(agent_command)}", flush=True)
     if open_browser:
         webbrowser.open(url)
     try:
@@ -190,6 +231,15 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--host", default="127.0.0.1", help="address to bind (default: 127.0.0.1)")
     serve.add_argument("--port", type=int, default=8765, help="port (default: 8765; 0: any)")
     serve.add_argument("--open", action="store_true", help="open the page in the browser")
+    serve.add_argument(
+        "--agent-command",
+        metavar="COMMAND",
+        help=(
+            "turn on Run agent: the command that starts a coding agent in the repository "
+            "of a subject, with the prompt on standard input (default: "
+            "$DIFFDESK_AGENT_COMMAND; none: Run agent is off)"
+        ),
+    )
     init = sub.add_parser("init", help="create a review root")
     init.add_argument(
         "root", nargs="?", help=f"review root (default: {found}, else PROJECT/review)"
@@ -291,9 +341,17 @@ def main(argv: list[str] | None = None) -> int:
             return run_setup(
                 args.tools, project, command=args.server_command, dry_run=args.dry_run
             )
+        agent_command = None
+        if args.command == "serve":
+            text = args.agent_command or os.environ.get("DIFFDESK_AGENT_COMMAND")
+            try:
+                agent_command = split_agent_command(text) if text else None
+            except ValueError as exc:
+                print(f"diffdesk: {exc}", file=sys.stderr)
+                return 2
         root = resolve_root(args.root, Path.cwd(), create=args.command == "init")
         if args.command == "serve":
-            return cmd_serve(root, args.host, args.port, args.open)
+            return cmd_serve(root, args.host, args.port, args.open, agent_command)
         if args.command == "init":
             return cmd_init(root)
         if args.command == "add":

@@ -14,10 +14,13 @@ import hashlib
 import json
 import logging
 import mimetypes
+import os
 import re
 import secrets
 import socket
+import subprocess
 import threading
+from dataclasses import dataclass
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -191,6 +194,31 @@ def _subject_paths(subject: Subject, counts: Numstat | None) -> list[str]:
     return sorted(counts)
 
 
+@dataclass
+class AgentRun:
+    """One agent process that ``POST /api/agent-run`` started."""
+
+    repo: str
+    subjects: list[dict[str, str]]
+    process: subprocess.Popen[bytes]
+    log: Path
+    prompt: Path
+    started_at: str
+
+    def info(self) -> dict[str, Any]:
+        """Return the run as JSON. The exit code is read from the process now."""
+        code = self.process.poll()
+        return {
+            "repo": self.repo,
+            "subjects": self.subjects,
+            "running": code is None,
+            "exit_code": code,
+            "log": str(self.log),
+            "prompt": str(self.prompt),
+            "started_at": self.started_at,
+        }
+
+
 class DiffdeskServer(ThreadingHTTPServer):
     """Threaded HTTP server that holds the index of one review root.
 
@@ -202,15 +230,26 @@ class DiffdeskServer(ThreadingHTTPServer):
         Address to bind.
     port : int
         Port to bind; 0 picks a free port.
+    agent_command : list of str, optional
+        Program and arguments of the agent that ``POST /api/agent-run``
+        starts, with the prompt on standard input. `None` (default) turns
+        the endpoint off. Only the command line or the environment of
+        ``diffdesk serve`` sets it, never a file or a request.
     """
 
     daemon_threads = True
 
-    def __init__(self, config: Config, host: str, port: int) -> None:
+    def __init__(
+        self, config: Config, host: str, port: int, agent_command: list[str] | None = None
+    ) -> None:
         if ":" in host:
             self.address_family = socket.AF_INET6
         super().__init__((host, port), Handler)
         self.config = config
+        self.agent_command = agent_command
+        # One run per repository, keyed by the resolved path of the work tree.
+        self.runs: dict[str, AgentRun] = {}
+        self.runs_lock = threading.Lock()
         self.index = Index(config)
         self.reviews_lock = threading.Lock()
         self.line_comments_lock = threading.Lock()
@@ -246,6 +285,7 @@ class DiffdeskServer(ThreadingHTTPServer):
             "root": str(self.config.root),
             "packages": {n: {"depends_on": self.config.packages.get(n, [])} for n in names},
             "ui_defaults": self.config.ui,
+            "agent_run": self.agent_command is not None,
             "counts": {
                 "total": counts["total"],
                 "by_status": counts["by_status"],
@@ -391,32 +431,24 @@ class DiffdeskServer(ThreadingHTTPServer):
                 return {"item": self.light(s, snap, counts, state)}
         return {"item": None}
 
-    def prompt_items(
-        self, snap: Snapshot, ids: list[str], package: str | None
-    ) -> list[dict[str, Any]]:
+    def prompt_items(self, snap: Snapshot, keys: list[Key]) -> list[dict[str, Any]]:
         """Return the review items that a prompt covers.
 
         Parameters
         ----------
         snap : Snapshot
             The current snapshot.
-        ids : list of str
-            Subject IDs. Empty: every subject whose agent state is
-            ``waiting`` or ``sent``.
-        package : str or None
-            Package of every ID, needed if an ID is used in more than one package.
+        keys : list of tuple
+            ``(package, id)`` of each subject. Empty: every subject whose
+            agent state is ``waiting`` or ``sent``.
 
         Raises
         ------
         InvalidInput
-            If an ID is not valid or not unique, or a named subject has no
-            verdict, no line comment and no edit.
-        NotFound
-            If no subject matches an ID.
+            If a named subject has no verdict, no line comment and no edit.
         """
-        if not ids:
+        if not keys:
             return collect_reviews(self.config, waiting=True, snapshot=snap)
-        keys = list(dict.fromkeys(snap.find(sid, package).key for sid in ids))
         items = {(i["package"], i["id"]): i for i in collect_reviews(self.config, snapshot=snap)}
         chosen = [items[key] for key in keys]
         for item in chosen:
@@ -429,8 +461,10 @@ class DiffdeskServer(ThreadingHTTPServer):
     def prompt(self, query: dict[str, list[str]]) -> dict[str, Any]:
         """Return ``GET /api/prompt``: the prompt for an agent and the subjects it covers."""
         snap = self.index.snapshot()
+        package = _param(query, "package") or None
         ids = [v for v in query.get("id", []) if v]
-        items = self.prompt_items(snap, ids, _param(query, "package") or None)
+        keys = list(dict.fromkeys(snap.find(sid, package).key for sid in ids))
+        items = self.prompt_items(snap, keys)
         return {
             "text": build_prompt(self.config, items),
             "subjects": [{"id": i["id"], "package": i["package"]} for i in items],
@@ -689,6 +723,101 @@ class DiffdeskServer(ThreadingHTTPServer):
         log.info("sent: %s", ", ".join(f"{r['package']}/{r['id']}" for r in records))
         return {"sent": [{k: r[k] for k in ("id", "package", "at")} for r in records]}
 
+    def agent_runs(self) -> dict[str, Any]:
+        """Return ``GET /api/agent-run``: whether runs are on, and every run so far."""
+        with self.runs_lock:
+            runs = [run.info() for run in self.runs.values()]
+        return {"enabled": self.agent_command is not None, "runs": runs}
+
+    def start_agent_run(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Start the agent command for the listed subjects (``POST /api/agent-run``).
+
+        The body names subjects only; every other field is ignored. Without
+        ``subjects``, the run covers every subject that waits for the agent.
+        All subjects must be in one repository. The command runs in that
+        repository with the prompt (also saved in the cache folder) on
+        standard input, standard output and standard error go to a log file
+        in the cache folder, and ``DIFFDESK_ROOT`` names the review root.
+
+        Raises
+        ------
+        NotFound
+            If runs are off.
+        InvalidInput
+            If no subject is named or waiting, a subject has no repository,
+            or the subjects are in more than one repository.
+        Conflict
+            If a run in the same repository has not ended.
+        OSError
+            If the command cannot be started.
+        """
+        if self.agent_command is None:
+            raise NotFound(
+                "Run agent is off. Start diffdesk serve with --agent-command, or set "
+                "DIFFDESK_AGENT_COMMAND."
+            )
+        snap = self.index.snapshot()
+        keys = self.subject_keys(snap, body) if "subjects" in body else []
+        items = self.prompt_items(snap, keys)
+        if not items:
+            raise InvalidInput("No subject waits for the agent")
+        no_repo = [i["id"] for i in items if not i["repo"]]
+        if no_repo:
+            raise InvalidInput(
+                f"Subject {', '.join(no_repo)} has no repository, so no agent can start there"
+            )
+        repos = sorted({str(Path(i["repo"]).resolve()) for i in items})
+        if len(repos) > 1:
+            raise InvalidInput(
+                f"The subjects are in {len(repos)} repositories ({', '.join(repos)}); "
+                "run the agent for one repository at a time"
+            )
+        repo = repos[0]
+        if not Path(repo).is_dir():
+            raise InvalidInput(f"Repository folder not found: {repo}")
+        text = build_prompt(self.config, items)
+        subjects = [{"id": i["id"], "package": i["package"]} for i in items]
+        now = datetime.now().astimezone()
+        # No ':' in the name, so it is valid on Windows.
+        name = f"{now.strftime('%Y%m%dT%H%M%S%f')}-{items[0]['package']}-{items[0]['id']}"
+        folder = self.config.cache / "agent-runs"
+        with self.runs_lock:
+            old = self.runs.get(repo)
+            if old is not None and old.process.poll() is None:
+                raise Conflict(f"An agent run in {repo} has not ended; its log is {old.log}")
+            folder.mkdir(parents=True, exist_ok=True)
+            prompt_path = folder / f"{name}.prompt.txt"
+            log_path = folder / f"{name}.log"
+            prompt_path.write_bytes(text.encode("utf-8"))
+            env = {**os.environ, "DIFFDESK_ROOT": str(self.config.root)}
+            try:
+                with prompt_path.open("rb") as stdin, log_path.open("wb") as out:
+                    process = subprocess.Popen(
+                        self.agent_command,
+                        cwd=repo,
+                        stdin=stdin,
+                        stdout=out,
+                        stderr=subprocess.STDOUT,
+                        env=env,
+                    )
+            except OSError as exc:
+                raise OSError(
+                    f"Cannot start the agent command {self.agent_command[0]}: {exc}"
+                ) from exc
+            run = AgentRun(
+                repo, subjects, process, log_path, prompt_path, now.isoformat(timespec="seconds")
+            )
+            self.runs[repo] = run
+        with self.sent_lock:
+            write_sent(
+                self.config,
+                snap,
+                [(s["package"], s["id"]) for s in subjects],
+                line_comments_by_subject(self.config.line_comments),
+            )
+        log.info("agent run in %s (pid %s), log %s", repo, process.pid, log_path)
+        return run.info()
+
     def save_line_comment(self, body: dict[str, Any]) -> dict[str, Any]:
         """Add, change or remove one line comment of a subject.
 
@@ -911,6 +1040,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, srv.next_subject(query))
             elif url.path == "/api/prompt":
                 self.send_json(HTTPStatus.OK, srv.prompt(query))
+            elif url.path == "/api/agent-run":
+                self.send_json(HTTPStatus.OK, srv.agent_runs())
             elif url.path == "/api/diff":
                 s, path, mode, context, ignore_space, immutable, etag = srv.diff_request(query)
                 cache = IMMUTABLE if immutable else REVALIDATE
@@ -967,6 +1098,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, self.server.save_line_comment(body))
             elif url.path == "/api/sent":
                 self.send_json(HTTPStatus.OK, self.server.mark_sent(body))
+            elif url.path == "/api/agent-run":
+                self.send_json(HTTPStatus.OK, self.server.start_agent_run(body))
             else:
                 raise NotFound(f"Unknown endpoint {url.path}")
         except InvalidInput as exc:
