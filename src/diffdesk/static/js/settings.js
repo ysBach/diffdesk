@@ -47,10 +47,25 @@ export const FIELDS = [
     options: [['iso', 'ISO 8601 (YYYY-MM-DD HH:MM)'], ['locale', 'Browser locale']],
     help: 'Times are in your time zone. Point at a time to see it in full, with the UTC offset.',
   },
+  {
+    key: 'next_after_verdict', label: 'Go to next subject after a verdict', type: 'checkbox', def: true,
+    help: 'Opens the next pending subject in tree order. The default is arbitrary.',
+  },
 ];
 
+// Single-letter keys work when the focus is not in a text field. In the editor, press Alt
+// (Option on macOS) with the same key.
 export const SHORTCUTS = [
-  ['j / k', 'Next / previous subject'],
+  ['j or n / k or p', 'Next / previous subject'],
+  ['] / [', 'Next / previous change. After the last change of a file, ] goes to the next file.'],
+  ['a', 'Accept diff'],
+  ['r', 'Reject diff'],
+  ['c', 'Request change: put the focus in the comment box'],
+  ['Cmd+Enter or Ctrl+Enter', 'Send the comment as a change request (in the comment box)'],
+  ['Escape', 'Leave the comment box'],
+  ['m', 'Add a line comment on the cursor line'],
+  ['?', 'Show the keyboard shortcuts'],
+  ['Alt+key (Option+key on macOS)', 'The keys above, in the editor'],
   ['Up / Down', 'Move in the tree'],
   ['Page Up / Page Down', 'Move one page in the tree'],
   ['Home / End', 'Move to the first / last row of the tree'],
@@ -60,6 +75,11 @@ export const SHORTCUTS = [
   ['Cmd+F or Ctrl+F', 'Search in the editor'],
   ['Escape, then Tab', 'Leave the CodeMirror editor with the keyboard'],
 ];
+
+/** Fill `table` with one row per keyboard shortcut. */
+export function fillShortcuts(table) {
+  table.replaceChildren(...SHORTCUTS.map(([keys, what]) => h('tr', {}, h('th', {}, h('kbd', { text: keys })), h('td', { text: what }))));
+}
 
 const byKey = new Map(FIELDS.map((f) => [f.key, f]));
 let serverDefaults = {};
@@ -206,7 +226,7 @@ function buildForm() {
       h('label', { for: id, text: field.label }),
       h('div', { class: 'control' }, input, extra, field.help ? h('small', { text: field.help }) : null)));
   }
-  $('shortcut-list').append(...SHORTCUTS.map(([keys, what]) => h('tr', {}, h('th', {}, h('kbd', { text: keys })), h('td', { text: what }))));
+  fillShortcuts($('shortcut-list'));
   $('settings-reset').addEventListener('click', () => reset());
 }
 

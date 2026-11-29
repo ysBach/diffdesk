@@ -53,6 +53,8 @@ export const api = {
       : { id, package: pkg, path, mode })}`,
     mode === 'hunks' ? {} : fresh,
   ),
+  /** The next subject in tree order after `id` with one of `status` (commas), or `{item: null}`. */
+  next: ({ id, pkg, status, dir }) => request(`/api/next${query({ id, package: pkg, status, dir })}`, fresh),
   review: (body) => post('/api/review', body),
   edit: (body) => post('/api/edit', body),
   lineComment: (body) => post('/api/line-comment', body),

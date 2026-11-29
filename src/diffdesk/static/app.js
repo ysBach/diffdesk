@@ -179,14 +179,33 @@ async function sendVerdict(verdict) {
   try {
     await api.review({ id: s.id, package: s.package, verdict, comment: $('comment').value });
     $('comment').value = '';
-    showMessage(`Saved: ${VERDICT[verdict]}.`, 'ok');
   } catch (err) {
     showMessage(`Cannot save the verdict: ${err.message}`, 'error');
     return;
   } finally {
     setBusy(false);
   }
+  const saved = `Saved: ${VERDICT[verdict]} for ${s.id}.`;
+  showMessage(saved, 'ok');
+  if (settings.get('next_after_verdict') && sameSubject(state.current, s)) {
+    try {
+      const { item } = await api.next({ id: s.id, pkg: s.package, status: 'pending' });
+      if (!item) showMessage(`${saved} No pending subject is left.`, 'ok');
+      else if (sameSubject(state.current, s) && await openSubject({ id: item.id, package: item.package, branch: item.branch }, { reveal: true })) {
+        showMessage(`${saved} Opened the next pending subject, ${item.id}.`, 'ok');
+      }
+    } catch (err) {
+      showMessage(`${saved} Cannot find the next pending subject: ${err.message}`, 'error');
+    }
+  }
   await refreshAll();
+}
+
+/** Put the focus in the comment box, where Cmd+Enter or Ctrl+Enter sends a change request. */
+function focusComment() {
+  if (!state.current) return;
+  $('comment').focus();
+  showMessage('Write what to change. Cmd+Enter or Ctrl+Enter sends the change request.');
 }
 
 /* Line comments */
@@ -277,6 +296,11 @@ function goToChange(dir) {
     else if (EDGE_MESSAGES.includes($('message').textContent)) showMessage('');
   }).catch((err) => showMessage(`Cannot move to the change: ${err.message}`, 'error'));
   return state.moves;
+}
+
+function showKeys() {
+  settings.fillShortcuts($('keys-list'));
+  $('keys-dialog').showModal();
 }
 
 /** Save every changed file of the subject. Returns `true` on success. */
@@ -474,6 +498,15 @@ window.addEventListener('hashchange', () => {
 
 $('prev-change').addEventListener('click', () => goToChange(-1));
 $('next-change').addEventListener('click', () => goToChange(1));
+$('comment').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+    e.preventDefault();
+    sendVerdict('change');
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    $('comment').blur();
+  }
+});
 $('lc-text').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
     e.preventDefault();
@@ -481,15 +514,37 @@ $('lc-text').addEventListener('keydown', (e) => {
   }
 });
 
+// `key` is matched without Alt; `code` (the physical key) with Alt, because Option+letter types
+// a character on macOS. `verdict` keys ignore auto-repeat, so a held key judges one subject.
+const KEYS = [
+  { key: 'j', code: 'KeyJ', run: () => tree.step(1) },
+  { key: 'n', code: 'KeyN', run: () => tree.step(1) },
+  { key: 'k', code: 'KeyK', run: () => tree.step(-1) },
+  { key: 'p', code: 'KeyP', run: () => tree.step(-1) },
+  { key: ']', code: 'BracketRight', run: () => goToChange(1) },
+  { key: '[', code: 'BracketLeft', run: () => goToChange(-1) },
+  { key: 'a', code: 'KeyA', verdict: true, run: () => sendVerdict('accept') },
+  { key: 'r', code: 'KeyR', verdict: true, run: () => sendVerdict('reject') },
+  { key: 'c', code: 'KeyC', verdict: true, run: () => focusComment() },
+  { key: 'm', code: 'KeyM', run: () => newLineComment() },
+  { key: '?', code: 'Slash', shift: true, run: () => showKeys() },
+];
+
+// Capture phase, so the editors do not act on these keys first. Windows AltGr is Ctrl+Alt.
 document.addEventListener('keydown', (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
-  const t = e.target;
-  if (t instanceof Element && t.closest('input, textarea, select, [contenteditable], .cm-editor, .monaco-editor, dialog')) return;
-  if (e.key === 'j') tree.step(1);
-  else if (e.key === 'k') tree.step(-1);
-  else return;
+  if (e.metaKey || e.ctrlKey || e.defaultPrevented || e.isComposing) return;
+  const t = e.target instanceof Element ? e.target : null;
+  if (t?.closest('dialog, .cm-panels, .find-widget')) return;
+  const inEditor = Boolean(t?.closest('.cm-editor, .monaco-editor'));
+  if (!inEditor && t?.closest('input, textarea, select, [contenteditable]')) return;
+  const action = e.altKey
+    ? KEYS.find((k) => k.code === e.code && Boolean(k.shift) === e.shiftKey)
+    : !inEditor && KEYS.find((k) => k.key === e.key);
+  if (!action) return;
   e.preventDefault();
-});
+  e.stopPropagation();
+  if (!(e.repeat && action.verdict)) action.run();
+}, true);
 
 /* Start */
 

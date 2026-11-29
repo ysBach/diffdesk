@@ -91,11 +91,11 @@
         </div>
 
         <footer id="verdict-bar">
-          <textarea id="comment" rows="2" placeholder="Comment (optional). It is saved with the verdict."></textarea>
+          <textarea id="comment" rows="2" placeholder="Comment (optional). It is saved with the verdict. Cmd+Enter or Ctrl+Enter sends it as a change request."></textarea>
           <div class="buttons">
-            <button type="button" id="btn-accept" class="accept">Accept diff</button>
-            <button type="button" id="btn-reject" class="reject">Reject diff</button>
-            <button type="button" id="btn-change" class="change">Request change</button>
+            <button type="button" id="btn-accept" class="accept" title="Accept diff (a)">Accept diff</button>
+            <button type="button" id="btn-reject" class="reject" title="Reject diff (r)">Reject diff</button>
+            <button type="button" id="btn-change" class="change" title="Request change (c puts the focus in the comment box)">Request change</button>
             <span class="gap"></span>
             <button type="button" id="btn-save" class="save" disabled title="Save the right side of every changed file (Cmd+S or Ctrl+S in the editor)">Save edit</button>
             <button type="button" id="btn-discard" disabled>Discard edit</button>
@@ -120,6 +120,18 @@
         <button type="button" id="settings-reset">Reset to defaults</button>
         <button type="submit">Close</button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="keys-dialog" aria-labelledby="keys-title">
+    <form method="dialog">
+      <div class="dialog-head">
+        <h2 id="keys-title">Keyboard shortcuts</h2>
+        <button type="submit" class="icon" aria-label="Close">&times;</button>
+      </div>
+      <p class="dim">Single-letter keys work when the focus is not in a text field.</p>
+      <table id="keys-list" class="shortcuts"></table>
+      <div class="dialog-foot"><button type="submit">Close</button></div>
     </form>
   </dialog>
 
