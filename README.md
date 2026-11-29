@@ -48,12 +48,33 @@ diffdesk needs Python 3.11 or newer. It has no runtime dependencies.
 
    ```bash
    diffdesk reviews review       # verdicts, comments, line comments and edits as JSON
-   diffdesk reviews review --status change --status rejected   # only what to fix
+   diffdesk reviews review --waiting   # only the subjects that wait for the agent
    ```
 
 Verdicts and edits are plain files in the review folder. For subject fields,
 settings, commands and the HTTP API, read
 [docs/settings.md](https://github.com/ysBach/diffdesk/blob/main/docs/settings.md).
+
+## Hand the review to an agent
+
+diffdesk only saves your verdicts and comments. The agent reads them in one of
+3 ways:
+
+1. Tell the agent "use diffdesk". It reads the subjects that wait for it with
+   `diffdesk reviews --waiting` (MCP tool: `list_reviews`).
+2. Click "Copy for agent" on a subject (key `y`), or "Copy all waiting" at the
+   top of the page, and paste the text into the agent chat.
+3. Click "Run agent". This starts a new agent run with the same text. It is off
+   until you start diffdesk with an agent command, for example:
+
+   ```bash
+   diffdesk serve review --agent-command "claude -p --model sonnet --effort low --no-session-persistence"
+   ```
+
+Each subject shows whether it waits for the agent, was sent to it, or was
+answered. The agent answers a subject with `diffdesk add --answers OLD-ID`. For
+the rules and the tested agent commands, read
+[docs/settings.md](https://github.com/ysBach/diffdesk/blob/main/docs/settings.md#hand-the-review-to-an-agent).
 
 ## Connect an AI tool
 

@@ -143,6 +143,7 @@ To act on a line comment:
       subjects/<package>/<ID>.json   subjects (written by diffdesk add)
       reviews.json                   verdicts, oldest first (written by the browser)
       line-comments.json             line comments (written by the browser)
+      sent.json                      when the person copied or ran each review for an agent
       edits/<package>/<ID>/<path>    edited files (written by the browser)
       .diffdesk-cache/               cache, safe to delete
 

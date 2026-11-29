@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Agent state of each subject: `waiting`, `sent` or `answered`. The page shows
+  it in the tree and next to the status, and the number of waiting subjects at
+  the top. `diffdesk reviews` and the MCP tool `list_reviews` return
+  `agent_state`, `sent_at`, `answered_by` and `base`.
+- `diffdesk reviews --waiting` and the `list_reviews` argument `waiting`: only
+  the subjects that wait for the agent.
+- Subject fields `answers` and `answered_at`, `diffdesk add --answers ID`
+  (repeatable) and the `add_subject` argument `answers`. A subject that answers
+  an older one ends its wait.
+- "Copy for agent" (key `y`) and "Copy all waiting" copy the review as text for
+  an agent and mark the subjects sent. If the browser does not allow the copy,
+  the page shows the text in a box.
+- Opt-in "Run agent": `diffdesk serve --agent-command COMMAND` or
+  `DIFFDESK_AGENT_COMMAND` starts that command in the repository of the
+  subjects, with the text on standard input and a log in the cache folder.
+- The page says next to the verdict buttons that comments are only saved, and
+  how the agent reads them.
+- HTTP API: `GET /api/prompt`, `POST /api/sent`, `GET /api/agent-run` and
+  `POST /api/agent-run`. `GET /api/meta` also returns `agent_run` and
+  `counts.by_agent_state`, and subjects carry `agent_state`.
+- Setting `[paths] sent` (default `sent.json`).
+
+### Changed
+
+- The skill file, the agent guide, the MCP instructions and the MCP prompt
+  `apply-reviews` use the waiting filter and tell the agent to pass
+  `--answers OLD-ID`.
+
 ## 0.2.0 (2026-11-29)
 
 ### Added

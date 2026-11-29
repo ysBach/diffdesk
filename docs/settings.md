@@ -9,6 +9,7 @@ This page holds the settings and the full reference. For a short start, read the
 - [Configuration](#configuration)
 - [Settings](#settings)
 - [Keyboard keys](#keyboard-keys)
+- [Hand the review to an agent](#hand-the-review-to-an-agent)
 - [Commands](#commands)
 - [HTTP API (version 1)](#http-api-version-1)
 
@@ -36,8 +37,9 @@ review/
   subjects/<package>/<ID>.json   written by agents (diffdesk add)
   reviews.json           written by diffdesk: every verdict, oldest first
   line-comments.json     written by diffdesk: every line comment, oldest first
+  sent.json              written by diffdesk: when you last copied or ran each subject for an agent
   edits/<package>/<ID>/<path>    written by diffdesk: your edited new side of a file
-  .diffdesk-cache/       written by diffdesk: line counts (safe to delete)
+  .diffdesk-cache/       written by diffdesk: line counts and Run agent logs (safe to delete)
 ```
 
 Every command and every MCP tool finds the review root with the same rule:
@@ -98,6 +100,8 @@ shown in the "More" table.
 | `branch` | string | Branch name for the tree view. Default: the branch checked out in `repo` (`HEAD` if detached, `(no repo)` without a repo). |
 | `order` | number | Position in the branch when commit order cannot decide. |
 | `depends_on` | list of strings | IDs of subjects (or package names) this subject depends on. |
+| `answers` | list of strings | IDs of older subjects whose review this subject answers. See [Agent state](#agent-state). |
+| `answered_at` | string | Time of the answer (ISO 8601). `diffdesk add --answers` writes it. |
 
 Order inside a branch: subjects whose `head` is a commit come first, in
 `git rev-list --reverse --topo-order` order (parents before children). Then
@@ -116,6 +120,7 @@ title = "Package review"   # default: the name of the root folder
 subjects = "subjects"
 reviews = "reviews.json"
 line_comments = "line-comments.json"
+sent = "sent.json"
 edits = "edits"
 cache = ".diffdesk-cache"
 [packages.webapp]          # used by the flow view
@@ -178,8 +183,9 @@ letter types a character on macOS. `?` shows the list in the browser.
 | Cmd+Enter or Ctrl+Enter | Comment box | Send the comment as a change request |
 | Escape | Comment box | Move the focus out of the comment box |
 | `m` | Outside text fields and editors | Add a line comment on the cursor line of the side that had the focus last |
+| `y` | Outside text fields and editors | Copy for agent: copy the review of the subject as text for an agent, and mark the subject sent |
 | `?` | Outside text fields and editors | Show the keyboard shortcuts |
-| Alt+`j`, Alt+`n`, Alt+`k`, Alt+`p`, Alt+`]`, Alt+`[`, Alt+`a`, Alt+`r`, Alt+`c`, Alt+`m`, Alt+`?` | Editor | The same action as the key without Alt |
+| Alt+`j`, Alt+`n`, Alt+`k`, Alt+`p`, Alt+`]`, Alt+`[`, Alt+`a`, Alt+`r`, Alt+`c`, Alt+`m`, Alt+`y`, Alt+`?` | Editor | The same action as the key without Alt |
 | Cmd+Enter or Ctrl+Enter | Line comment dialog | Save the line comment |
 | Up / Down | Tree | Move one row |
 | Page Up / Page Down | Tree | Move one page |
@@ -189,6 +195,101 @@ letter types a character on macOS. `?` shows the list in the browser.
 | Cmd+S or Ctrl+S | Editor | Save the edit |
 | Cmd+F or Ctrl+F | Editor | Search in the editor |
 | Escape, then Tab | CodeMirror editor | Move the focus out of the editor |
+
+## Hand the review to an agent
+
+diffdesk only saves verdicts, comments and line comments in the review root. An
+agent reads them when you tell it "use diffdesk", when you paste the text of
+"Copy for agent" (key `y`) or "Copy all waiting", or when you click "Run agent"
+(see [Run agent](#run-agent)). The copy buttons and Run agent use the same text
+from [`GET /api/prompt`](#http-api-version-1): the review root, the project
+folder, each subject with its commits, verdict, comment, line comments and edit
+paths, and the steps, which end with `diffdesk add --answers OLD-ID` and
+`diffdesk validate`. If the browser does not allow the copy, the page shows the
+text in a box, and "Mark as sent" marks the subjects sent.
+
+### Agent state
+
+The *agent state* of a subject tells whether the agent still has to act on its
+review. The page shows it in the tree and next to the status, with the number
+of waiting subjects at the top. `diffdesk reviews` and `list_reviews` give it as
+`agent_state`.
+
+| State | Rule |
+| --- | --- |
+| `waiting` | The last verdict is `change` or `reject`, or the subject has line comments and no verdict, and no answer is newer than the last verdict and the last line comment. |
+| `sent` | Waiting, and you copied the text for an agent or ran an agent for it, and the verdict and the line comments have not changed since then. |
+| `answered` | A subject lists it in `answers`, and that answer is newer than the last verdict and the last line comment. |
+| `null` | None of the above, for example after the verdict `accept`. |
+
+- `diffdesk reviews --waiting`, `list_reviews` with `waiting: true` and "Copy
+  all waiting" take the subjects in state `waiting` or `sent`. Only an answer
+  ends the wait.
+- An accepted subject with line comments does not wait. This default is
+  arbitrary.
+- A new verdict, or a new or changed line comment, after the answer makes the
+  subject wait again. Any change of the verdict or the line comments after a
+  copy or a run turns `sent` back into `waiting`. A saved edit does not change
+  the state.
+- The time of a verdict or a line comment is its `at`. The time of an answer is
+  the `answered_at` field of the answering subject, else the time the subject
+  file was last changed. All times count in whole seconds, so an answer in the
+  same second as the last comment does not count.
+- An ID in `answers` names the subject with that ID in the same package, else
+  every subject with that ID. `diffdesk add --answers` refuses an ID that is not
+  a subject of the review root.
+- `sent.json` holds one record per subject: `{id, package, at, basis}`. `basis`
+  is a hash of the verdict and the line comments at the time of the copy or run.
+
+### Run agent
+
+"Run agent" starts a new agent run, for example with a cheaper model at a low
+effort level. It is off by default. Turn it on for one `diffdesk serve` with
+`--agent-command COMMAND`, or with the environment variable
+`DIFFDESK_AGENT_COMMAND` (the option wins). diffdesk never reads the command
+from `diffdesk.toml`, because a cloned repository can carry that file, and never
+from a request: the page sends subject IDs only.
+
+- diffdesk splits the command with the rules of a POSIX shell (Python `shlex`)
+  and finds the program on `PATH` when it starts. Put a path with spaces or
+  backslashes in single quotes.
+- "Run agent" on a subject, or "Run agent for all waiting" at the top, starts
+  the command once. All its subjects must be in one repository.
+- The command runs in that repository, with the text of "Copy for agent" on
+  standard input. The environment variable `DIFFDESK_ROOT` names the review
+  root.
+- Standard output and standard error go to
+  `<cache>/agent-runs/<time>-<package>-<ID>.log`. The text that the agent read
+  is next to it, in `<time>-<package>-<ID>.prompt.txt`.
+- One run per repository at a time. A second request for the same repository
+  gets HTTP 409 until the first run ends.
+- The page shows each run as running, or ended with its exit code, and the log
+  path. diffdesk reads the state of the process when the page asks for it
+  (Refresh, a verdict, or a return to the tab). It does not poll.
+- A run marks its subjects sent.
+
+A headless agent cannot ask you anything. It may stop, or skip a step, at its
+own permission prompts, for example before it edits a file, makes a commit or
+runs `diffdesk`. Allow those actions in the settings of the agent first.
+diffdesk adds no flag that skips the permission or sandbox checks of the agent.
+
+These commands worked on 2026-11-29. Each one ran once in a scratch git
+repository, as `diffdesk serve` starts it, with a short prompt on standard
+input:
+
+| Tool | Version | Command | Model used |
+| --- | --- | --- | --- |
+| Claude Code | 2.1.308 | `claude -p --model sonnet --effort low --no-session-persistence` | claude-sonnet-5-5 |
+| Codex CLI | 0.162.1 | `codex exec -m gpt-6-luna -c model_reasoning_effort=low` | gpt-6-luna |
+
+- `claude --effort` takes `low`, `medium`, `high`, `xhigh` or `max`. Codex
+  takes the effort as the setting `model_reasoning_effort`. Only `low` was
+  tested.
+- Use a model that your account can use. `gpt-6-luna` was the model of the
+  test machine.
+- In the tests, Claude Code also got `--setting-sources project,local`, and
+  Codex used a separate `CODEX_HOME` folder, so that the settings of the test
+  machine did not change the run.
 
 ## Commands
 
@@ -218,12 +319,14 @@ writes the file atomically.
 | `--summary`, `--priority`, `--recommended`, `--branch` | Subject fields of the same name. |
 | `--why TEXT` or `--why-file PATH` | Reasons in Markdown. `--why-file -` reads standard input (UTF-8). |
 | `--tag TEXT` | Free label. Repeatable. |
+| `--answers ID` | ID of an older subject whose review this commit answers. Repeatable. Also writes `answered_at`. See [Agent state](#agent-state). |
 | `--force` | Replace an existing subject file. |
 | `--json` | Print the written subject as JSON. |
 
 The command refuses to write if the subject file exists (without `--force`), if
 another file holds a subject with the same package and ID, if the file would be
-outside the review root, or if the review root does not exist.
+outside the review root, if the review root does not exist, or if an ID of
+`--answers` is not a subject of the review root or is the new subject itself.
 
 ### `diffdesk reviews [ROOT]`
 
@@ -233,14 +336,18 @@ Prints a JSON list with one object for each subject, in the order of the tree:
 | --- | --- |
 | `id`, `package`, `title` | The subject. |
 | `status` | `pending`, `accepted`, `rejected` or `change`. |
+| `agent_state` | `waiting`, `sent`, `answered` or null. See [Agent state](#agent-state). |
 | `verdict`, `comment`, `at` | The last review record (`at` is read from `time` in old records). Null if there is no record. |
 | `history_count` | Number of review records for the subject. |
-| `repo`, `head` | Work tree and new-side commit of the subject. |
+| `sent_at` | Time of the last copy or run for an agent, or null. |
+| `answered_by` | IDs of the subjects that list this subject in `answers`, oldest answer first. |
+| `repo`, `base`, `head` | Work tree, old-side and new-side commit of the subject. |
 | `edits` | `[{path, edit_file}]`: the file path in the repository and the absolute path of the saved edit. |
 | `line_comments` | `[{path, side, line, line_text, commit, text, at}]`: the line comments of the subject, sorted by path, side and line. See "Line comments" below. |
 
-Filters: `--status STATUS` (repeatable), `--package NAME`, `--id ID`.
-`--format text` prints a short table instead of JSON.
+Filters: `--waiting` (agent state `waiting` or `sent`), `--status STATUS`
+(repeatable), `--package NAME`, `--id ID`. `--format text` prints a short table
+instead of JSON, with the agent state in the column `AGENT`.
 
 ### `diffdesk guide`
 
@@ -329,10 +436,10 @@ A subject is named by `id`. If two packages use the same ID, add `package`
 
 | Request | Response |
 | --- | --- |
-| `GET /api/meta` | `{name, version, title, root, packages: {name: {depends_on}}, ui_defaults, counts: {total, by_status}}` |
+| `GET /api/meta` | `{name, version, title, root, packages: {name: {depends_on}}, ui_defaults, agent_run, counts: {total, by_status, by_agent_state}}` |
 | `GET /api/tree` | `[{package, total, reviewed, by_status, branches: [{name, repo, total, reviewed, by_status}]}]` |
 | `GET /api/subjects?package=&branch=&repo=&q=&status=&offset=0&limit=200` | `{total, items: [light subject]}` |
-| `GET /api/subject?id=&package=` | the subject file, plus `package`, `branch`, `status`, `edited`, `review: {verdict, comment, at, history_count}`, `files: [{path, lines_added, lines_deleted, size_base, size_head, lines_base, lines_head, edited}]`, and `line_comments: [{comment_id, path, side, line, line_text, commit, text, at}]` |
+| `GET /api/subject?id=&package=` | the subject file, plus `package`, `branch`, `status`, `agent_state`, `sent_at`, `answered_by`, `edited`, `review: {verdict, comment, at, history_count}`, `files: [{path, lines_added, lines_deleted, size_base, size_head, lines_base, lines_head, edited}]`, and `line_comments: [{comment_id, path, side, line, line_text, commit, text, at}]` |
 | `GET /api/next?id=&package=&status=&dir=next` | `{item: light subject or null}`: the next subject in tree order with one of the statuses |
 | `GET /api/flow` | `{nodes: [{package, total, reviewed, by_status}], edges: [[package, dependency], ...]}` |
 | `GET /api/treemap?package=` | `[{id, package, branch, title, status, lines_added, lines_deleted}]` |
@@ -342,14 +449,25 @@ A subject is named by `id`. If two packages use the same ID, add `package`
 | `POST /api/edit` `{id, package?, path, content}` | `{id, package, path, saved}`; `content: null` removes the edit and `saved` is null |
 | `POST /api/line-comment` `{id, package?, path, side, line, text}` | `{id, package, line_comments}`: adds a line comment and returns every line comment of the subject |
 | `POST /api/line-comment` `{id, package?, comment_id, text}` | the same; replaces the text of the comment, or removes the comment if `text` is null |
+| `GET /api/prompt?id=&package=` | `{text, subjects: [{id, package}]}`: the text for an agent and the subjects it covers. `id` can repeat. Without `id`: every subject in state `waiting` or `sent`, and an empty `text` if there is none |
+| `POST /api/sent` `{subjects: [{id, package?}]}` | `{sent: [{id, package, at}]}`: marks the subjects sent |
+| `GET /api/agent-run` | `{enabled, runs: [{repo, subjects, running, exit_code, log, prompt, started_at}]}` |
+| `POST /api/agent-run` `{subjects?: [{id, package?}]}` | one run, as in `GET /api/agent-run`. Without `subjects`: every subject in state `waiting` or `sent`. 404 if Run agent is off, 409 if a run in the same repository has not ended |
 
 Details:
 
 - **Status** of a subject: the last verdict, as `accepted`, `rejected` or
   `change`, else `pending`. `by_status` always has these 4 keys. `reviewed` =
   `total` minus `pending`. `edited` is a separate flag: at least one saved edit.
+- **Agent state**: see [Agent state](#agent-state). `by_agent_state` always has
+  the keys `waiting`, `sent` and `answered`. `agent_run` is true if Run agent is
+  on.
+- **Prompt**: `GET /api/prompt` with an `id` whose subject has no verdict, no
+  line comment and no edit gives 400. A GET never marks a subject sent; the page
+  sends `POST /api/sent` after the copy.
 - **Light subject**: `{id, package, branch, title, priority, origin, recommended,
-  senior_verdict, status, edited, order, files_count, lines_added, lines_deleted}`.
+  senior_verdict, status, agent_state, edited, order, files_count, lines_added,
+  lines_deleted}`.
   `order` is the subject's own `order` field. Line counts cover only the listed
   `files`, if the subject lists any. A subject without a diff has 0 lines. Counts
   are null if git cannot compute them.
@@ -409,4 +527,7 @@ The `Host` header must be `127.0.0.1:<port>`, `localhost:<port>`,
 cross-site `Sec-Fetch-Site`. IDs, packages, revisions and paths are validated
 (no `..`, no absolute paths, only listed files), git runs with a list of
 arguments and no shell, and writes go only to `reviews.json`,
-`line-comments.json` and `edits/` (and the cache folder).
+`line-comments.json`, `sent.json` and `edits/` (and the cache folder). The
+server starts a program only for `POST /api/agent-run`, only if
+`--agent-command` or `DIFFDESK_AGENT_COMMAND` set it, with a list of arguments
+and no shell.
