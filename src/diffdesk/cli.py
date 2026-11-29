@@ -91,6 +91,7 @@ def cmd_add(root: Path, args: argparse.Namespace) -> int:
         recommended=args.recommended,
         tags=args.tags,
         branch=args.branch,
+        answers=args.answers,
         force=args.force,
     )
     if args.json:
@@ -210,6 +211,12 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--recommended", help="suggested verdict, for example accept")
     add.add_argument("--tag", action="append", dest="tags", help="free label (repeatable)")
     add.add_argument("--branch", help="branch name for the tree (default: the checked-out one)")
+    add.add_argument(
+        "--answers",
+        action="append",
+        metavar="ID",
+        help="ID of an older subject whose review this commit answers (repeatable)",
+    )
     add.add_argument("--force", action="store_true", help="replace an existing subject file")
     add.add_argument("--json", action="store_true", help="print the written subject as JSON")
 

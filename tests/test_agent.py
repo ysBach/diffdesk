@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -126,6 +127,30 @@ def test_add_overwrites_only_with_force(
     assert read_json(path)["title"] == "first"
     assert main([*common, "--title", "second", "--force"]) == 0
     assert read_json(path)["title"] == "second"
+
+
+def test_add_answers_older_subjects(
+    repo: Repo, review: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    common = ["add", str(review), "--repo", str(repo.path), "--package", "p", "--title", "t"]
+    assert main([*common, "--id", "OLD-1", "--commit", "HEAD~1"]) == 0
+    assert main([*common, "--id", "OLD-2", "--commit", "HEAD~2"]) == 0
+    answers = ["--answers", "OLD-1", "--answers", "OLD-2", "--answers", "OLD-1"]
+    assert main([*common, "--id", "NEW-1", *answers]) == 0
+    new = read_json(review / "subjects/p/NEW-1.json")
+    assert new["answers"] == ["OLD-1", "OLD-2"]
+    assert datetime.fromisoformat(new["answered_at"]).tzinfo is not None
+    assert "answered_at" not in read_json(review / "subjects/p/OLD-1.json")
+    assert main(["validate", str(review)]) == 0
+    capsys.readouterr()
+    for answer, message in [
+        ("NOPE", "No subject to answer"),
+        ("NEW-2", "cannot answer itself"),
+        ("../x", "Invalid subject ID"),
+    ]:
+        assert main([*common, "--id", "NEW-2", "--answers", answer]) == 1
+        assert message in capsys.readouterr().err
+    assert not (review / "subjects/p/NEW-2.json").exists()
 
 
 def test_add_refuses_same_key_in_other_file(

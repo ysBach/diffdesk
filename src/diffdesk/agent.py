@@ -12,6 +12,7 @@ import json
 import os
 import re
 from collections.abc import Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -313,6 +314,7 @@ def create_subject(
     recommended: str | None = None,
     tags: Iterable[str] | None = None,
     branch: str | None = None,
+    answers: Iterable[str] | None = None,
     force: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
     """Write ``<subjects>/<package>/<subject_id>.json`` for a commit or a commit range.
@@ -346,6 +348,11 @@ def create_subject(
         Subject fields of the same name. A field that is `None` is left out.
     tags : iterable of str, optional
         Free labels.
+    answers : iterable of str, optional
+        IDs of older subjects whose review this subject answers. Each ID must
+        be a subject of the review root, in `package` or, if not there, in
+        any package. With at least one ID, the subject also gets
+        ``answered_at``, the current time.
     force : bool, optional
         Replace the subject file if it exists. Default: `False`.
 
@@ -361,7 +368,8 @@ def create_subject(
     InvalidInput
         If an argument is not valid, `repo` is not inside a git work tree, a
         revision is not a commit, the file would be outside the review root,
-        or the subject does not match ``subject.schema.json``.
+        an ID in `answers` is not a subject or is the subject itself, or the
+        subject does not match ``subject.schema.json``.
     FileNotFoundError
         If the review root does not exist.
     FileExistsError
@@ -398,6 +406,10 @@ def create_subject(
         raise InvalidInput(f"Subject file would be outside the review root: {target}")
     if target.exists() and not force:
         raise FileExistsError(f"Subject file exists: {target}. Use --force to replace it.")
+    answer_ids = [check_name(a, "subject ID in answers") for a in answers or ()]
+    if sid in answer_ids:
+        raise InvalidInput(f"Subject {sid!r} cannot answer itself")
+    known: set[tuple[str, str]] = set()
     for path in subject_files(config.subjects):
         if path.resolve() == target:
             continue
@@ -408,6 +420,10 @@ def create_subject(
             continue
         if other.key == (package, sid):
             raise FileExistsError(f"{path} already holds subject {sid!r} of package {package!r}")
+        known.add(other.key)
+    unknown = [a for a in answer_ids if not any(key[1] == a for key in known)]
+    if unknown:
+        raise InvalidInput(f"No subject to answer in {config.root}: {', '.join(unknown)}")
 
     revs = ["HEAD" if commit is None else commit] if base is None else [base, head]
     shas = gitio.resolve(work_tree, [gitio.check_ref(r) for r in revs], "commit")
@@ -433,6 +449,9 @@ def create_subject(
         subject["branch"] = branch
     if tags:
         subject["tags"] = list(tags)
+    if answer_ids:
+        subject["answers"] = list(dict.fromkeys(answer_ids))
+        subject["answered_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     errors = schema_errors(subject, schema, schema, "$")
     if errors:

@@ -192,6 +192,15 @@ TOOLS: list[dict[str, Any]] = [
                     **_TEXT,
                     "description": "Branch name for the review tree. Default: none.",
                 },
+                "answers": {
+                    "type": "array",
+                    "items": _TEXT,
+                    "description": (
+                        "IDs of the older subjects whose review this commit answers, for "
+                        'example ["FIX-1"]. Give it for every commit that acts on a '
+                        "review, so that the old subject no longer waits for you."
+                    ),
+                },
                 "force": {
                     "type": "boolean",
                     "description": (
@@ -307,6 +316,7 @@ def _add_subject(root: Path, args: dict[str, Any]) -> dict[str, Any]:
         recommended=args.get("recommended"),
         tags=args.get("tags"),
         branch=args.get("branch"),
+        answers=args.get("answers"),
         force=args.get("force", False),
     )
     return {"path": str(path), "subject": subject}

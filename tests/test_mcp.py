@@ -255,6 +255,11 @@ def test_tools(start: Callable[..., Mcp], root: Path, repo: Repo) -> None:
     written = json.loads(path.read_text(encoding="utf-8"))
     assert written == data["subject"] and written["title"] == "Binary ✓"
 
+    answer = {**args, "id": "MCP-2", "commit": repo.commits[2], "answers": ["MCP-1"]}
+    added = json.loads(text_of(server.call("add_subject", answer)))
+    assert added["subject"]["answers"] == ["MCP-1"]
+    assert "answered_at" in added["subject"]
+
     found = server.call(
         "list_reviews", {"statuses": ["pending"], "package": "alpha", "id": "MCP-1"}
     )
@@ -273,7 +278,7 @@ def test_tools(start: Callable[..., Mcp], root: Path, repo: Repo) -> None:
 
     report = json.loads(text_of(server.call("validate_subjects", {})))
     assert Path(report["root"]) == root.resolve()
-    assert (report["files"], report["problems"]) == (8, [])
+    assert (report["files"], report["problems"]) == (9, [])
     assert report["warnings"] == [
         "ID DUP is used in packages beta, gamma; API calls for it need 'package'"
     ]
@@ -292,6 +297,7 @@ def test_tool_errors(start: Callable[..., Mcp], root: Path, repo: Repo, tmp_path
         ("add_subject", {**base, "id": "X", "commit": "nope"}, "Not a commit"),
         ("add_subject", {"repo": str(repo.path), "id": "X"}, "missing field 'title'"),
         ("add_subject", {**base, "id": "X", "force": "yes"}, "arguments.force: must be boolean"),
+        ("add_subject", {**base, "id": "X", "answers": ["NOPE"]}, "No subject to answer"),
         ("list_reviews", {"statuses": ["done"]}, "must be one of"),
         ("get_agent_guide", {"x": 1}, "unknown field 'x'"),
     ]

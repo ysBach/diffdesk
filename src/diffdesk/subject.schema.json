@@ -54,6 +54,12 @@
     "branch": {"type": "string", "minLength": 1, "description": "Branch name. Default: the branch checked out in repo."},
     "order": {"type": "number", "description": "Position inside the branch when commit order cannot decide."},
     "depends_on": {"$ref": "#/$defs/strings", "description": "IDs of subjects (or names of packages) this subject depends on."},
-    "tags": {"$ref": "#/$defs/strings", "description": "Free labels, searched by the filter box."}
+    "tags": {"$ref": "#/$defs/strings", "description": "Free labels, searched by the filter box."},
+    "answers": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/name"},
+      "description": "IDs of older subjects whose review this subject answers. diffdesk looks for each ID in the same package first, then in every package."
+    },
+    "answered_at": {"type": "string", "description": "Time the answer was written (ISO 8601). diffdesk add sets it with answers. Without it, diffdesk uses the time the file was last changed."}
   }
 }

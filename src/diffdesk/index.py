@@ -112,7 +112,9 @@ class Subject:
     """The fields of one subject file that the index needs.
 
     `branch` is the `branch` field of the file, or the branch resolved by
-    the index (see `Index`).
+    the index (see `Index`). `answers` holds the valid subject IDs of the
+    ``answers`` field, `answered_at` the ``answered_at`` field if it is a
+    string, and `mtime_ns` the modification time of the file (set by `Index`).
     """
 
     source: Path
@@ -128,6 +130,9 @@ class Subject:
     depends_on: list[str]
     extra: dict[str, Any]
     search: str
+    answers: list[str] = field(default_factory=list)
+    answered_at: str | None = None
+    mtime_ns: int = 0
     branch: str = ""
 
     @property
@@ -192,6 +197,10 @@ def parse_subject(path: Path, default_package: str) -> Subject:
         depends_on = []
     tags = data.get("tags") or []
     words = [sid, title, data.get("summary"), *(tags if isinstance(tags, list) else [])]
+    answers = data.get("answers") or []
+    if not isinstance(answers, list):
+        answers = []
+    answered_at = data.get("answered_at")
     return Subject(
         source=path,
         package=package,
@@ -206,6 +215,10 @@ def parse_subject(path: Path, default_package: str) -> Subject:
         depends_on=[d for d in depends_on if isinstance(d, str)],
         extra={k: data.get(k) for k in ("priority", "origin", "recommended", "senior_verdict")},
         search=" ".join(w for w in words if isinstance(w, str)).lower(),
+        answers=[
+            a for a in answers if isinstance(a, str) and ID_PATTERN.fullmatch(a) and ".." not in a
+        ],
+        answered_at=answered_at if isinstance(answered_at, str) else None,
     )
 
 
@@ -352,6 +365,7 @@ class Index:
             subject: Subject | None
             try:
                 subject = parse_subject(Path(path), package)
+                subject.mtime_ns = mtime_ns
             except (OSError, ValueError) as exc:
                 log.warning("Skipping %s: %s", path, exc)
                 subject = None
