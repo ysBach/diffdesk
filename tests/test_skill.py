@@ -61,7 +61,7 @@ def test_skill_file() -> None:
         "diffdesk add --commit SHA",
         "diffdesk validate",
         "diffdesk reviews --waiting",
-        "--answers OLD-ID",
+        "--answers PACKAGE/ID",
         "diffdesk guide",
         "`project_dir`",
         "`init_review`",

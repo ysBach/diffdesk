@@ -159,7 +159,7 @@ def test_modern_discover_and_tools_list(start: Callable[..., Mcp], root: Path) -
     assert "get_agent_guide" in discover["instructions"]
     assert "new commit" in discover["instructions"]
     assert "list_reviews with waiting true" in discover["instructions"]
-    assert "answers set to the old subject id" in discover["instructions"]
+    assert "answers set to PACKAGE/ID of the old subject" in discover["instructions"]
     assert "call init_review first" in discover["instructions"]
     assert (discover["ttlMs"], discover["cacheScope"]) == (0, "public")
     assert discover["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "diffdesk"
@@ -559,7 +559,7 @@ def test_prompts(start: Callable[..., Mcp], root: Path, version: str) -> None:
             assert name in text
     text = get("apply-reviews")
     assert "list_reviews with waiting true" in text
-    assert "answers set to the old" in text
+    assert "answers set to PACKAGE/ID" in text
     assert "Name the old subject id in why" in text and "project_dir" in text
 
     errors = [

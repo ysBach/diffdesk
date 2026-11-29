@@ -75,7 +75,7 @@ INSTRUCTIONS = (
     "you, each with its verdict, comment, line_comments (comments on single lines) and "
     "edits. For each one, do what the comment, the line_comments and the edits ask, "
     "make a new commit and call add_subject for it with a new id and answers set to "
-    "the old subject id, so that the old subject no longer waits. Name the old "
+    "PACKAGE/ID of the old subject, so that the old subject no longer waits. Name the old "
     "subject id in why."
 )
 
@@ -197,9 +197,10 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "array",
                     "items": _TEXT,
                     "description": (
-                        "IDs of the older subjects whose review this commit answers, for "
-                        'example ["FIX-1"]. Give it for every commit that acts on a '
-                        "review, so that the old subject no longer waits for you."
+                        "The older subjects whose review this commit answers, as "
+                        'PACKAGE/ID, for example ["mypkg/FIX-1"]. A bare ID names a subject '
+                        "in the package of the new subject. Give it for every commit that "
+                        "acts on a review, so that the old subject no longer waits for you."
                     ),
                 },
                 "force": {
@@ -231,7 +232,8 @@ TOOLS: list[dict[str, Any]] = [
             "line_text. To find the work to do, give waiting true: it keeps the subjects "
             "whose agent_state is waiting or sent. For each one, do what the comment, the "
             "line comments and the edits ask, make a new commit and call add_subject "
-            "for it with a new id and answers set to the old id. Name the old subject id "
+            "for it with a new id and answers set to PACKAGE/ID of the old subject. Name "
+            "the old subject id "
             "in why. Always give project_dir."
         ),
         "inputSchema": {
@@ -434,8 +436,8 @@ comment is about one line of path on side base or head, at that commit. If the \
 lines moved, find the line by line_text. An edit file holds the full new content \
 of one file, not a patch: compare it with that file at the subject's head commit.
 3. Do what the comment, the line comments and the edits ask, and make a new commit.
-4. Call add_subject for the new commit with a new id and answers set to the old \
-subject id. Name the old subject id in why.
+4. Call add_subject for the new commit with a new id and answers set to PACKAGE/ID \
+of the old subject (its package and id). Name the old subject id in why.
 5. Call validate_subjects and fix each problem that it reports.
 """
 

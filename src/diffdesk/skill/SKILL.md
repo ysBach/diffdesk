@@ -64,7 +64,7 @@ If the user pasted a prompt from diffdesk, follow its steps. Else:
    where `SHA` is the `head` of the subject and `PATH` is the `path` of the edit.
 4. Do what the comment, the line comments and the edits ask. Make a new commit.
 5. Run `diffdesk add` for the new commit with a new `--id` and
-   `--answers OLD-ID`, where `OLD-ID` is the ID of the old subject. Then the
+   `--answers PACKAGE/ID`, the `package` and `id` of the old subject. Then the
    old subject no longer waits for you. Name the old subject ID in the reasons.
 6. Run `diffdesk validate`. Fix each problem that it prints.
 

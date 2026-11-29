@@ -315,8 +315,11 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument(
         "--answers",
         action="append",
-        metavar="ID",
-        help="ID of an older subject whose review this commit answers (repeatable)",
+        metavar="PACKAGE/ID",
+        help=(
+            "older subject whose review this commit answers: PACKAGE/ID, or ID in the same "
+            "package (repeatable)"
+        ),
     )
     add.add_argument("--force", action="store_true", help="replace an existing subject file")
     add.add_argument("--json", action="store_true", help="print the written subject as JSON")

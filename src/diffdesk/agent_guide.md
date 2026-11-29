@@ -33,7 +33,7 @@ current folder), and the other commands stop with an error.
    - `--why-file -` reads the reasons from standard input. `--why TEXT` gives
      them on the command line.
    - Other options: `--package`, `--priority`, `--recommended`, `--tag`
-     (repeatable), `--branch`, `--answers ID` (repeatable, see step 5),
+     (repeatable), `--branch`, `--answers PACKAGE/ID` (repeatable, see step 5),
      `--json` (print the subject).
    - diffdesk does not replace an existing subject. If you rewrite the commit
      (rebase or amend), run the same command with `--force` to point the
@@ -47,7 +47,7 @@ current folder), and the other commands stop with an error.
 
 5. For each subject, read `verdict`, `comment`, `line_comments` and `edits` in
    the output. Do what they ask. Make a new commit and add a new subject for
-   it with `--answers OLD-ID`, where `OLD-ID` is the ID of the old subject.
+   it with `--answers PACKAGE/ID`, the `package` and `id` of the old subject.
    Then the old subject no longer waits for you. Name the old subject ID in
    `why`.
 
@@ -93,7 +93,7 @@ Filters: `--waiting`, `--status` (repeatable), `--package`, `--id`.
 - `waiting`: the verdict is `change` or `reject`, or the subject has line
   comments and no verdict, and no subject answers it yet.
 - `sent`: waiting, and the person copied the review for an agent or ran an
-  agent for it.
+  agent for it, and the verdict and line comments have not changed since.
 - `answered`: a subject written after the last verdict and the last line
   comment lists it in `answers`.
 - `null`: nothing to do, for example after the verdict `accept`.
@@ -166,6 +166,6 @@ every subject file.
 | `tests` | Test command and result. |
 | `decisions`, `refs`, `tags`, `depends_on` | Lists of strings: decision IDs, documents, labels, subject IDs. |
 | `branch`, `order`, `senior_verdict` | Branch for the tree, position in the branch, verdict of a second reviewer. |
-| `answers`, `answered_at` | IDs of older subjects whose review this subject answers, and the time of the answer (set by `diffdesk add --answers`). |
+| `answers`, `answered_at` | Older subjects whose review this subject answers (`ID` in the same package, or `PACKAGE/ID`), and the time of the answer (set by `diffdesk add --answers`). |
 
 Other fields are kept and shown in a "More" table.
