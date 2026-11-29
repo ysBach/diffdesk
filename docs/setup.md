@@ -5,6 +5,7 @@ each AI tool.
 
 - [How agents use it](#how-agents-use-it)
 - [Two ways to connect](#two-ways-to-connect)
+- [diffdesk setup](#diffdesk-setup)
 - Tools: [Claude Code](#claude-code), [Codex CLI](#codex-cli),
   [Gemini CLI](#gemini-cli), [Cursor](#cursor), [opencode](#opencode),
   [VS Code with GitHub Copilot](#vs-code-with-github-copilot),
@@ -21,7 +22,7 @@ agent's instructions. Agents that support MCP can use the MCP server instead
 1. The agent commits one change and runs `diffdesk add` to write a subject for it.
 2. You review the subjects in the browser (`diffdesk serve`).
 3. The agent runs `diffdesk reviews --status change --status rejected` to read
-   your verdicts, comments and edits.
+   your verdicts, comments, line comments and edits.
 4. An edit file holds the full new content of a file, as you changed it. The
    agent compares it with the file at the subject's `head`.
 
@@ -43,28 +44,69 @@ diffdesk works with a coding agent in one of two ways:
 
    | Tool | Same as |
    | --- | --- |
+   | `init_review` | `diffdesk init` |
    | `add_subject` | `diffdesk add` |
    | `list_reviews` | `diffdesk reviews` |
    | `get_agent_guide` | `diffdesk guide` |
    | `validate_subjects` | `diffdesk validate` |
 
-The MCP server uses the review root given by `--root`, else the environment
-variable `DIFFDESK_ROOT`, else the folder in which the tool starts the server.
-If the tool starts it in another folder, add `"--root", "/absolute/path/to/review"`
-after `"mcp"` in the arguments. The server speaks MCP revisions 2026-07-28,
-2025-11-25 and 2025-06-18.
+   It also has two MCP prompts. `add-subjects` asks the agent to write subjects
+   for recent commits (argument `count` or `revisions`). `apply-reviews` asks
+   it to read the verdicts and do what they ask.
+
+Every MCP tool takes the optional argument `project_dir`, the absolute path of
+the project folder. The server finds the review root from there, with the
+[review root rule](settings.md#review-root). The server speaks MCP revisions
+2026-07-28, 2025-11-25 and 2025-06-18.
 
 If diffdesk is not installed, use `uvx` as the command and `diffdesk mcp` as its
 arguments: `"command": "uvx", "args": ["diffdesk", "mcp"]`.
 
-Each setup below follows the documentation of the tool (read in November 2026).
-The label under each tool name says whether the setup was run with diffdesk.
-The test method and results are in the README, under
+## diffdesk setup
+
+`diffdesk setup TOOL [TOOL ...]` connects AI tools in the project folder. For
+each tool, it adds a `diffdesk` entry to the project MCP config file of the tool
+and copies the diffdesk skill file to `<skills folder>/diffdesk/SKILL.md`. If the
+[review root rule](settings.md#review-root) finds no root, setup creates
+`review/` in the project folder. `--dry-run` prints the changes and writes
+nothing.
+
+| Tool | Name for setup | MCP config file | Skills folder |
+| --- | --- | --- | --- |
+| Claude Code | `claude-code` | `.mcp.json` | `.claude/skills` |
+| Codex CLI | `codex` | `.codex/config.toml` | `.agents/skills` |
+| Gemini CLI | `gemini` | `.gemini/settings.json` | `.agents/skills` |
+| Cursor | `cursor` | `.cursor/mcp.json` | `.agents/skills` |
+| opencode | `opencode` | `opencode.json` | `.agents/skills` |
+| VS Code with GitHub Copilot | `vscode` | `.mcp.json` | `.github/skills` |
+| Devin Desktop | `devin` | `.devin/mcp_config.json` | `.agents/skills` |
+| Grok Build | `grok` | `.grok/config.toml` | `.agents/skills` |
+
+At the end, setup prints the step that you still must do in each tool. Then
+tell your agent: "use diffdesk". The project folder, the server command, how
+setup changes existing files and the entry for each tool are in
+[settings.md](settings.md#diffdesk-setup-tool-tool-).
+
+The sections below also show how to connect each tool by hand. They follow the
+documentation of each tool (read in November 2026). The label under each tool
+name says whether the setup was run with diffdesk. "Tested" means a test with
+diffdesk 0.1.0 and an MCP entry written by hand, before `diffdesk setup`
+existed. The test method and results are in the README, under
 [Tested with](../README.md#tested-with).
 
 ## Claude Code
 
 Label: tested 2026-11-26, Claude Code 2.1.308, claude-opus-5-5.
+
+```bash
+diffdesk setup claude-code
+```
+
+This writes `.mcp.json` and `.claude/skills/diffdesk/SKILL.md`. Claude Code
+shows the project server `diffdesk` as "Pending approval": start `claude` in
+the project and approve it.
+
+By hand:
 
 ```bash
 claude mcp add --transport stdio --scope project diffdesk -- diffdesk mcp
@@ -86,6 +128,16 @@ write that file yourself:
 Label: tested 2026-11-25, Codex CLI 0.162.1, gpt-6-luna.
 
 ```bash
+diffdesk setup codex
+```
+
+This writes `.codex/config.toml` and `.agents/skills/diffdesk/SKILL.md`. Codex
+loads `.codex/config.toml` only in a trusted project: mark the project as
+trusted in Codex.
+
+By hand:
+
+```bash
 codex mcp add diffdesk -- diffdesk mcp
 ```
 
@@ -101,6 +153,16 @@ args = ["mcp"]
 ## Gemini CLI
 
 Label: set up per docs, not run.
+
+```bash
+diffdesk setup gemini
+```
+
+This writes `.gemini/settings.json` and `.agents/skills/diffdesk/SKILL.md`.
+Gemini CLI loads `.gemini/settings.json` only in a trusted folder: trust the
+project folder in Gemini CLI.
+
+By hand:
 
 ```bash
 gemini mcp add -s project diffdesk diffdesk mcp
@@ -121,8 +183,15 @@ Or add this to `.gemini/settings.json` in the project (or
 
 Label: set up per docs, not run.
 
-Add this to `.cursor/mcp.json` in the project (or `~/.cursor/mcp.json` for every
-project). The Cursor CLI (`agent`) reads the same file.
+```bash
+diffdesk setup cursor
+```
+
+This writes `.cursor/mcp.json` and `.agents/skills/diffdesk/SKILL.md`. If you
+use the Cursor CLI (`agent`), also run `agent mcp enable diffdesk`.
+
+By hand, add this to `.cursor/mcp.json` in the project (or `~/.cursor/mcp.json`
+for every project). The Cursor CLI reads the same file.
 
 ```json
 {
@@ -135,6 +204,15 @@ project). The Cursor CLI (`agent`) reads the same file.
 ## opencode
 
 Label: MCP connection tested 2026-11-25, opencode 1.19.4, model runs not completed.
+
+```bash
+diffdesk setup opencode
+```
+
+This writes `opencode.json` and `.agents/skills/diffdesk/SKILL.md`. setup knows
+no other step for opencode.
+
+By hand:
 
 ```bash
 opencode mcp add diffdesk -- diffdesk mcp
@@ -155,13 +233,23 @@ Or add this to `opencode.json` in the project (or
 ```
 
 This is the opencode V2 format. In V1, the server goes directly under `"mcp"`,
-without `"servers"`.
+without `"servers"`. setup writes the V2 format, and leaves an existing V1
+`diffdesk` entry alone.
 
 ## VS Code with GitHub Copilot
 
 Label: set up per docs, not run.
 
-Add this to `.mcp.json` at the root of the workspace (or
+```bash
+diffdesk setup vscode
+```
+
+This writes `.mcp.json` at the root of the workspace and
+`.github/skills/diffdesk/SKILL.md`. setup knows no other step for VS Code.
+Claude Code reads the same `.mcp.json`. If you set up both tools in one run, the
+first tool on the command line writes the entry, and the second leaves it alone.
+
+By hand, add this to `.mcp.json` at the root of the workspace (or
 `~/.copilot/mcp-config.json` for every workspace):
 
 ```json
@@ -172,14 +260,22 @@ Add this to `.mcp.json` at the root of the workspace (or
 }
 ```
 
-For new Copilot setups, VS Code marks the older `.vscode/mcp.json` file (with
-`"servers"` in place of `"mcpServers"`) as deprecated.
+The [VS Code documentation](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration)
+says not to use the older `.vscode/mcp.json` file (with `"servers"` in place of
+`"mcpServers"`) for new Copilot setups.
 
 ## Devin Desktop, formerly Windsurf
 
 Label: set up per docs, not run.
 
-With the Devin CLI:
+```bash
+diffdesk setup devin
+```
+
+This writes `.devin/mcp_config.json` and `.agents/skills/diffdesk/SKILL.md`.
+setup knows no other step for Devin.
+
+By hand, with the Devin CLI:
 
 ```bash
 devin mcp add -s project diffdesk -- diffdesk mcp
@@ -199,6 +295,15 @@ Or add this to `.devin/mcp_config.json` in the project (or
 ## Grok Build
 
 Label: set up per docs, not run.
+
+```bash
+diffdesk setup grok
+```
+
+This writes `.grok/config.toml` and `.agents/skills/diffdesk/SKILL.md`. setup
+knows no other step for Grok Build.
+
+By hand:
 
 ```bash
 grok mcp add --scope project diffdesk -- diffdesk mcp
